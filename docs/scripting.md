@@ -222,6 +222,19 @@ boz.screen.effect("nuke")              -- a full-screen flash
 boz.screen.fog("Monkeys")              -- a fog setting
 ```
 
+### boz.sky
+
+Switches the sky on every face that shows one (see [Sky](editor.md#sky)). In co-op it changes on
+every game.
+
+```lua
+boz.sky.set("night")          -- one of the map's skies
+boz.sky.get()                 -- "night"
+boz.sky.list()                -- {"day", "night"}
+```
+
+`set` raises an error for a sky the map doesn't have. A new match starts with the sky as built.
+
 ### boz.input
 
 Works with the game's actions, whatever keys the player bound: `shoot`, `aim`, `reload`, `use`,

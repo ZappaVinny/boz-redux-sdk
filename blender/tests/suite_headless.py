@@ -102,6 +102,51 @@ def map_volume_checks(anchor, door):
           f"a Lure point is written with its settings ({lure.properties})")
 
 
+def sky_checks(label):
+    """The Sky panel: a sky from one picture (a cross), Kino's sky, the sky box, a sky on a face."""
+    from PIL import Image
+    sky_tab = suite.sky_tab
+    sky = sky_tab.sky
+    colours = {"right": (220, 40, 40), "left": (40, 200, 40), "up": (40, 80, 230),
+               "down": (230, 220, 40), "front": (230, 40, 230), "back": (40, 220, 220)}
+    picture = Image.new("RGB", (512, 384))
+    for face, (column, row) in sky.LAYOUTS["cross"][1].items():
+        picture.paste(colours[face], (column * 128, row * 128, (column + 1) * 128, (row + 1) * 128))
+    path = project / "cross_sky.png"
+    picture.save(path)
+    bpy.ops.boz.sky_add_image("EXEC_DEFAULT", filepath=str(path), name="dusk")
+    folder = project / "source" / "skies" / "dusk"
+    check((folder / "front.png").is_file() and (folder / "picture.png").is_file(),
+          f"{label}: a sky from a picture is cut into its faces")
+    check(Image.open(folder / "up.png").getpixel((5, 5)) == colours["up"], f"{label}: the up face is right")
+    bpy.ops.boz.sky_swap("EXEC_DEFAULT", name="dusk", first="front", second="back")
+    check(Image.open(folder / "front.png").getpixel((5, 5)) == colours["back"], f"{label}: Swap swaps faces")
+    bpy.ops.boz.sky_recut("EXEC_DEFAULT", name="dusk", layout_kind="cross")
+    check(Image.open(folder / "front.png").getpixel((5, 5)) == colours["front"], f"{label}: Cut again")
+    if LIBRARY:
+        bpy.ops.boz.sky_add_game("EXEC_DEFAULT")
+        check(any(s.get("game") == "kino" for s in sky_tab.skies()), f"{label}: Kino's sky is listed")
+    bpy.ops.boz.sky_box("EXEC_DEFAULT", name="dusk")
+    box = bpy.data.objects.get(sky_tab.SKY_BOX)
+    check(box is not None and box.boz.collision == "none", f"{label}: the sky box is made, no collision")
+    material = box.material_slots[0].material
+    check(sky_tab.sky_of(material) == "dusk", f"{label}: the sky box shows the sky")
+    node = material.node_tree.nodes.get("BOZ Sky")
+    check(node is not None and node.image is not None and tuple(node.image.size) == (512, 256),
+          f"{label}: the sky material has its viewport picture")
+    fake = type("Panel", (), {"layout": FakeLayout()})()
+    try:
+        sky_tab.BOZ_PT_sky.draw(fake, bpy.context)
+    except Exception as exc:   # noqa: BLE001
+        check(False, f"{label}: the Sky panel fails: {exc!r}")
+    saved = link.scene_to_world(scene, [])
+    mesh = next((m for m in saved.meshes if m.name == convert.mesh_name(box)), None)
+    check(mesh is not None and [t.sky for t in mesh.textures] == ["dusk"],
+          f"{label}: the sky box is written with a sky slot "
+          f"({[(m.name, [t.sky for t in m.textures]) for m in saved.meshes][-4:]})")
+    check(sky_tab.problems(scene) == [], f"{label}: no sky problems ({sky_tab.problems(scene)})")
+
+
 def build_and_compile(label):
     bpy.ops.wm.save_as_mainfile(filepath=str(project / "map.blend"))
     saved = world.load(project / "source")
@@ -1516,8 +1561,11 @@ if LIBRARY:
     check(draw_panels("generated") > 5, "panels draw for every kind")
     weapon_checks("generated")
     own_model_checks("generated", asset_checks("generated"))
+    sky_checks("generated")
     saved, data = build_and_compile("generated")
     weapon_build_checks("generated", data)
+    if LIBRARY:
+        check("skies = " in data and '"dusk"' in data, "the skies are in the runtime data")
     check("Shrine.Vault" in data, "the nested prefab is in the runtime data")
     check("Hall_Zone" in data and "sectors = " in data, "zones and sectors are in the runtime data")
     check("Wormhole.Spot_1" in data, "the Wormhole's spots are in the runtime data")

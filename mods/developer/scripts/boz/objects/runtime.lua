@@ -746,6 +746,7 @@ function runtime.start(list, all_names, weapon_list)
     require("boz.engine.motion").reset()
     require("boz.game.lure").reset()
     require("boz.game.match").reset()
+    require("boz.systems.sky").reset()
     for k in pairs(runtime.saved) do
         runtime.saved[k] = nil
     end

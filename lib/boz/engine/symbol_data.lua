@@ -1135,6 +1135,7 @@ return {
         ["CIwConsoleVar"] = {value = 0x10},
         ["CIwConsoleVarVTable"] = {toString = 0x10},
         ["CIwGFXEmitter"] = {material = 0x14, spec = 0x18, scale = 0x20, spawnTimer = 0x24, particles = 0x28, count = 0x2c, spawning = 0x3d, age = 0x40, positionBox = 0x48, velocityBox = 0x60, ownPosition = 0x78, ownVelocity = 0x79, ownRate = 0x7a, duration = 0x84, rateMin = 0x8c, rateMax = 0x90},
+        ["CIwMaterial"] = {texture0 = 0x2c},
         ["CIwProperty"] = {value = 0x14},
         ["CIwUIElement"] = {parent = 0x18, children = 0x1c, childCount = 0x20, position = 0x5c, size = 0x64, properties = 0xa0},
         ["CIwUIElementVTable"] = {findChild = 0x24, propertyChanged = 0xb8},

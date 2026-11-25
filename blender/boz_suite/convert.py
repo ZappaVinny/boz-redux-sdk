@@ -182,6 +182,10 @@ def mesh_data(mesh: "world.Mesh", source: Path, data_name: str):
                                   for c in blender_scene.uv_to_blender(mesh.uvs[v])])
     files = world.texture_files(mesh.name, len(mesh.textures))
     for index, (texture, relative) in enumerate(zip(mesh.textures, files)):
+        if texture.sky:                       # a sky slot: the Sky panel's material
+            from . import sky_tab
+            data.materials.append(sky_tab.sky_material(texture.sky))
+            continue
         image = image_from_texture(Path(relative).stem, texture, source / relative)
         data.materials.append(material_for(f"{mesh.name}_{index}" if index else mesh.name, image))
     if mesh.face_textures:
@@ -1011,6 +1015,14 @@ def _textures(obj, slots: list[int], problems: list):
     textures, by_image, slot_texture = [], {}, {}
     for slot in sorted(set(slots)):
         material = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
+        sky_name = str(material.get("boz_sky", "")) if material is not None else ""
+        if sky_name:                          # shows a sky (Sky panel), no picture of its own
+            key = world.SKY_PREFIX + sky_name
+            if key not in by_image:
+                by_image[key] = len(textures)
+                textures.append(world.sky_texture(sky_name))
+            slot_texture[slot] = by_image[key]
+            continue
         image = image_of(material)
         if image is None:
             problems.append((f"{obj.name}: every material needs an image texture", obj.name))

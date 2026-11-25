@@ -128,6 +128,22 @@ how far, how often it changes); one plays at a time (`boz.camera.shake`).
 Rotations are quaternions stored scalar first (s, x, y, z) everywhere: transforms, spawns,
 spawn descriptions. `boz.entities` takes and gives `{x, y, z, w}`.
 
+### The sky
+
+The sky is a material, not an object. Its shader (`skyboxQuad`) reads a cube texture in the
+direction from the eye to the pixel, so any face with it shows the sky far away. Kino draws its
+clouds on flat panels outside the windows this way.
+
+The cube texture is a `CIwTexture` with six ETC1 faces, each with its own mip levels, in the
+order and orientation of an OpenGL cube map (+X, -X, +Y, -Y, +Z, -Z). The game's axes are
+right-handed, so a player facing +Z has -X on their right. The SDK stores each face mirrored
+and swaps right and left, so faces drawn as seen from inside come out right.
+
+The shader also blends the sky toward the fog colour. `CIwFogManager` sets how much each frame
+from the fog's far distance: none when it's 13 m or more, and fully fog colour at 6.5 m or less.
+The material's first texture (`CIwMaterial.texture0`) is the cube, so swapping that pointer
+switches the sky (`boz.sky.set`).
+
 ### Menus
 
 The game has two UI systems:

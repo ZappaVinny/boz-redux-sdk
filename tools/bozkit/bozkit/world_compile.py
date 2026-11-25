@@ -46,6 +46,7 @@ def compile_world(pack, name: str, world: World,
         raise WorldError('; '.join(problems))
     layout = lower(world, world_references(world, scripts))
     layout.weapons = list(weapons)
+    layout.skies = dict(getattr(world, 'skies', {}) or {})
     # Prefabs of yours that links may name: debris counts as a door for "Opens with".
     from . import links as links_module
     own = {full.lower(): (full, item) for full, item in walk(world.objects())
@@ -528,6 +529,8 @@ class _Level:
         self.material_template = native.decode_material(
             self.by_class[levels.MATERIAL].resources[0].body)
         self.kept: list[group.Resource] = []
+        self.skies: dict[str, bytes] = {}    # sky name -> cube texture body (bozkit.sky)
+        self.sky_added: set[int] = set()
         self.own: set[int] = set()       # resources whose collision comes from collide()
         self.added: list[group.Resource] = []
         self.solid: list[tuple[float, float, float]] = []
@@ -1066,6 +1069,9 @@ class _Level:
 
         materials = []
         for index, texture in enumerate(mesh.textures):
+            if texture.sky:
+                materials.append(self.sky_material(texture.sky))
+                continue
             suffix = '' if index == 0 else str(index)
             texture_name, material_name = f'{model_name}_tex{suffix}', f'{model_name}_mat{suffix}'
             self.add(levels.TEXTURE, iw_hash(texture_name), native.build_texture(
@@ -1080,6 +1086,25 @@ class _Level:
         self.add(levels.MODEL, iw_hash(model_name),
                  native.build_model(mesh.vertices, mesh.uvs, triangles, materials, faces,
                                     scale=scale))
+
+    def sky_material(self, name: str) -> int:
+        """The sky material for the sky *name* (bozkit.sky: Kino's sky material showing the sky's
+        cube texture), added to the level once with its cube texture."""
+        from . import sky
+        material_hash = iw_hash(sky.material_name(name))
+        if material_hash in self.sky_added:
+            return material_hash
+        cube = getattr(self, 'skies', {}).get(name)
+        if cube is None:
+            raise WorldError(f'sky {name}: not one of the map\'s skies (World tab, Sky)')
+        _texture, template = sky.kino_sky(self.pack.read)
+        cube_hash = iw_hash(sky.texture_name(name))
+        if cube_hash not in self.sky_added:
+            self.add(levels.TEXTURE, cube_hash, cube)
+            self.sky_added.add(cube_hash)
+        self.add(levels.MATERIAL, material_hash, sky.sky_material(template, cube_hash))
+        self.sky_added.add(material_hash)
+        return material_hash
 
     def place(self, entity_name: str, model_hash: int, position, rotation=(0.0, 0.0, 0.0, 1.0),
               scale=UNIT, named: bool = False) -> None:
@@ -1676,6 +1701,9 @@ def _compile_layout(pack, name: str, world: Layout,
     levels.rename_level_resource(statics, base, name)
     level = _Level(pack, name, base, statics)
     level.own_objects = getattr(world, 'own_objects', {})
+    level.skies = dict(getattr(world, 'skies', {}) or {})
+    for sky_name in sorted(level.skies):       # every sky: scripts may switch to any (boz.sky)
+        level.sky_material(sky_name)
     level.groups = files.groups
     _apply_weapons(pack, files, name, base, level, world.weapons)
     by_class = level.by_class
@@ -1792,6 +1820,9 @@ def _compile_inherited(pack, name: str, world: Layout, fixed) -> levels.LevelFil
     statics = files.groups[f'{name}_statics.group.bin']
     level = _Level(pack, name, base, statics)
     level.own_objects = getattr(world, 'own_objects', {})
+    level.skies = dict(getattr(world, 'skies', {}) or {})
+    for sky_name in sorted(level.skies):       # every sky: scripts may switch to any (boz.sky)
+        level.sky_material(sky_name)
     level.groups = files.groups
     _apply_weapons(pack, files, name, base, level, world.weapons)
     level.inherited = True

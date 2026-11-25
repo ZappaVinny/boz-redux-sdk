@@ -173,6 +173,40 @@ Properties → Material shows every texture slot with a preview:
 Game models need **Make editable** before their textures can change. Dropping a texture from the
 asset browser onto an object gives it the same game-shaded material.
 
+### Sky
+
+A sky shows on any face you give it, in the game and in the viewport. Use it on a box round the
+whole map to have a sky all round, or on a window or a hole in a ceiling to see the sky through
+it. The sky stays far away, however close the face is, so it doesn't move as you walk.
+
+The **Sky** panel is in the sidebar's BOZ tab:
+
+- **Add a sky from a picture…** takes one skybox picture, as skybox packs ship them: a cross
+  (4 x 3 or 3 x 4), a strip of six faces, a 3 x 2 grid or a 2:1 panorama. The editor tells the
+  layout from the picture's shape and cuts out the six faces. Choose **Layout** in the file
+  window if it guesses wrong.
+- **Add a sky from six pictures…** takes six face pictures at once. Their names say which face
+  each is: `right`, `left`, `up`, `down`, `front` and `back` (or `px`, `nx`, `py`, `ny`, `pz`,
+  `nz`).
+- **Add Kino's sky** uses the clouds Kino der Toten shows through its windows.
+
+Each sky shows its six faces. If one looks wrong:
+
+- **Cut again…** cuts the picture again with another layout.
+- **Swap…** swaps two faces.
+- **Turn…** turns a face a quarter (an up or down face that doesn't line up).
+
+To put a sky in the map:
+
+- **Sky box** makes a box round the whole map that shows the sky, with nothing colliding with it.
+  Press it again when the map has grown, or to switch the box to another sky.
+- **On selection** gives the selected models the sky. In Edit Mode it gives it to the selected
+  faces only, for a window in a wall.
+
+Faces are square, and a power of two from 64 to 1024 pixels (the editor resizes them). Front is the
+way a player faces at a rotation of zero. Every sky you add goes into the build, so a script can
+switch to it ([boz.sky](scripting.md#bozsky)).
+
 ### Seeing what the game sees
 
 The viewport's switches are at the left of the tool settings bar (also in the sidebar's BOZ

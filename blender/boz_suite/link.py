@@ -312,7 +312,8 @@ def write_source(scene) -> list:
         convert.tidy_removed(scene, result.removed)
     from . import prefab_links
     link_problems, warnings = prefab_links.check(scene)
-    problems += link_problems + game_problems()
+    from . import sky_tab
+    problems += link_problems + game_problems() + sky_tab.problems(scene)
     scene["boz_problems"] = [f"{message}\t{name}" for message, name in problems]
     scene["boz_warnings"] = [f"{message}\t{name}" for message, name in warnings]
     return problems
@@ -521,7 +522,8 @@ class BOZ_OT_check(Operator):
         scene = map_scene()
         scene_to_world(scene, problems)
         link_problems, warnings = prefab_links.check(scene)
-        problems += link_problems + game_problems()
+        from . import sky_tab
+        problems += link_problems + game_problems() + sky_tab.problems(scene)
         scene["boz_problems"] = [f"{m}\t{n}" for m, n in problems]
         scene["boz_warnings"] = [f"{m}\t{n}" for m, n in warnings]
         self.report({"INFO"} if not problems else {"WARNING"},

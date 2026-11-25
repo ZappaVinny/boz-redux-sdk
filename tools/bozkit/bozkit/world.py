@@ -64,8 +64,13 @@ class Texture:
     width: int
     height: int
     bgra: bytes
+    sky: str = ''          # a sky slot: the sky's name (bozkit.sky), no pixels of its own
 
     def check(self, label: str) -> None:
+        if self.sky:
+            if not SKY_NAME_RE.fullmatch(self.sky):
+                raise WorldError(f'{label}: sky name {self.sky!r}: use a-z, 0-9 and _')
+            return
         for side in (self.width, self.height):
             if side < 4 or side > MAX_TEXTURE or side & (side - 1):
                 raise WorldError(f'{label}: texture sides must be powers of two from 4 to '
@@ -225,6 +230,15 @@ def write_texture(texture: Texture, path: Path) -> None:
     path.write_bytes(png.write_rgba(texture.width, texture.height, bgra_to_rgba(texture.bgra)))
 
 
+SKY_PREFIX = 'sky:'           # a mesh's texture entry that is a sky, not a picture
+SKY_NAME_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
+
+
+def sky_texture(name: str) -> Texture:
+    """A texture slot that shows the sky *name* (the sky material: bozkit.sky)."""
+    return Texture(0, 0, b'', name)
+
+
 def texture_files(name: str, count: int) -> list[str]:
     return [f'textures/{name}.png' if i == 0 else f'textures/{name}_{i}.png' for i in range(count)]
 
@@ -238,8 +252,11 @@ def _write_mesh(source: Path, folder: str, mesh: Mesh) -> dict:
     (source / folder / f'{mesh.name}.json').write_text(json.dumps(data, separators=(',', ':'))
                                                        + '\n', encoding='utf-8', newline='\n')
     files = texture_files(mesh.name, len(mesh.textures))
-    for texture, relative in zip(mesh.textures, files):
-        write_texture(texture, source / relative)
+    for index, (texture, relative) in enumerate(zip(mesh.textures, files)):
+        if texture.sky:
+            files[index] = SKY_PREFIX + texture.sky
+        else:
+            write_texture(texture, source / relative)
     item = {'name': mesh.name, 'file': f'{folder}/{mesh.name}.json', 'textures': files,
             'collision': mesh.collision}
     if folder == 'props':
@@ -282,7 +299,8 @@ def _read_mesh(source: Path, item: dict, default_collision: str) -> Mesh:
     try:
         geometry = json.loads(_inside(source, item['file']).read_text(encoding='utf-8'))
         files = item.get('textures') or [item['texture']]
-        textures = [read_texture(_inside(source, relative)) for relative in files]
+        textures = [sky_texture(relative[len(SKY_PREFIX):]) if relative.startswith(SKY_PREFIX)
+                    else read_texture(_inside(source, relative)) for relative in files]
     except (KeyError, OSError, ValueError) as exc:
         raise WorldError(f'{name!r}: {exc}') from exc
     return Mesh(name, [tuple(int(round(c)) for c in v) for v in geometry['vertices']],
