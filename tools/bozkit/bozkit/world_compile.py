@@ -1652,6 +1652,22 @@ def _player_radius(statics) -> float:
     return PLAYER_RADIUS
 
 
+def _walkable_areas(level, paint, body: bytes) -> None:
+    """The painted areas scripts open and close (boz.walkable), and which start closed."""
+    used = paint.used_areas()
+    if not used:
+        return
+    tags = _navmesh_tags(body)
+    level.runtime['walkable'] = {
+        name: {'open': bool(paint.areas[name]),
+               'box': [round(c * 100) for c in paint.area_bounds(name)]} for name in used}
+    for name in used:
+        if iw_hash(name) not in tags:
+            level.runtime.setdefault('warnings', []).append(
+                f'walkable area {name} has no walkable floor (too small, or painted where nobody '
+                'can stand)')
+
+
 def _navmesh_tags(body: bytes) -> set[int]:
     """The name hashes navmesh polygons are tagged with."""
     from . import navigation
@@ -1766,10 +1782,19 @@ def _compile_layout(pack, name: str, world: Layout,
     level.finish_entities()
     navmesh = by_class[levels.NAVMESH].resources[0]
     template = navmesh.body
-    navmesh.body = level.build_navmesh(lambda: navbuild.build(
-        template, [(x / 100, y / 100, z / 100) for x, y, z in level.solid], level.triangles(NAV),
-        blocking=level.nav_blocking(), doors=level.door_footprints(level.kept),
-        links=level.window_links()))
+
+    def build() -> bytes:
+        try:
+            files.navmesh = navbuild.Builder(
+                template, [(x / 100, y / 100, z / 100) for x, y, z in level.solid],
+                level.triangles(NAV), blocking=level.nav_blocking(),
+                doors=level.door_footprints(level.kept), links=level.window_links())
+            return files.navmesh.body(world.paint)
+        except navbuild.OutdatedHelper as exc:
+            raise WorldError(str(exc)) from None
+
+    navmesh.body = level.build_navmesh(build)
+    _walkable_areas(level, world.paint, navmesh.body)
 
     files.groups[f'{name}.group.bin'] = levels.renamed(
         levels.read_group_at(pack, f'levels/{base}/{base}'), name,
@@ -1826,6 +1851,10 @@ def _compile_inherited(pack, name: str, world: Layout, fixed) -> levels.LevelFil
     level.groups = files.groups
     _apply_weapons(pack, files, name, base, level, world.weapons)
     level.inherited = True
+    if world.paint:
+        level.runtime.setdefault('warnings', []).append(
+            'walkable paint is for new maps: a map made from a game level keeps the level\'s own '
+            'walkable area, so the paint is left out')
     removed = {int(value, 16) if value.startswith('0x') else iw_hash(value) for value in world.removed}
     level.kept = []
     for resource in level.by_class[levels.ENTITY_SPEC].resources:

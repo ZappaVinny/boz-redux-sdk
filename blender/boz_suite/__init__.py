@@ -9,7 +9,8 @@ from __future__ import annotations
 import bpy
 
 from . import (assets_tab, effects_tab, fx_tab, game_tab, link, objects, palette, placeholders, prefab_links,
-               preview, scene_view, shapes, shell, shipped_maps, sky_tab, sounds_tab, weapons_tab)
+               preview, scene_view, shapes, shell, shipped_maps, sky_tab, sounds_tab, walk_tab,
+               weapons_tab)
 
 
 def _offline() -> None:
@@ -41,6 +42,7 @@ def register():
     sky_tab.register()
     palette.register()
     preview.register()
+    walk_tab.register()
     shapes.register()
     placeholders.register()
     shell.register()
@@ -50,6 +52,7 @@ def unregister():
     shell.unregister()
     placeholders.unregister()
     shapes.unregister()
+    walk_tab.unregister()
     preview.unregister()
     palette.unregister()
     sky_tab.unregister()

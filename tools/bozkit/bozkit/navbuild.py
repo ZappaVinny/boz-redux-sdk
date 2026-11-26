@@ -137,12 +137,30 @@ class _SurfaceIndex:
 BUILD_OPTIONS = int(os.environ.get('BOZ_NAVMESH_OPTIONS', '0'))  # see tools/navmesh
 
 
+def _pack_geometry(vertices, triangles) -> bytes:
+    return (struct.pack('<I', len(vertices)) + b''.join(struct.pack('<3f', *v) for v in vertices)
+            + struct.pack('<I', len(triangles))
+            + b''.join(struct.pack('<3i', *t) for t in triangles))
+
+
+def _pack_blocking(blocking, count: int) -> bytes:
+    flags = [1 if flag else 0 for flag in (blocking or [])][:count]
+    return bytes(flags + [0] * (count - len(flags)))
+
+
 def _request(settings: Settings, mesh: navigation.NavMesh, vertices, triangles, tiles, links,
-             blocking=None, volumes=()) -> bytes:
+             blocking=None, volumes=(), paint=None, geometry: bytes | None = None,
+             packed_blocking: bytes | None = None) -> bytes:
     """The helper's request. *blocking* flags triangles that block but are never walkable on
     top (version 3); triangles past its end are ordinary. *volumes*: (XZ polygon, min y, max y)
-    marked as areas 1, 2, ... (version 4)."""
-    version = 4 if volumes else 3 if blocking else 2
+    marked as areas 1, 2, ... (version 4). *paint*: (cell size, bump limit, [(column x, column z,
+    height, kind, area id)]) (version 5). *geometry* and *packed_blocking*: already packed."""
+    version = 5 if paint else 4 if volumes else 3 if blocking or packed_blocking else 2
+    if geometry is None:
+        geometry = _pack_geometry(vertices, triangles)
+        count = len(triangles)
+    else:
+        count = struct.unpack_from('<I', geometry, 4 + 12 * struct.unpack_from('<I', geometry)[0])[0]
     out = bytearray(b'BOZN' + struct.pack('<II', version, BUILD_OPTIONS))
     out += struct.pack('<6f2i2fi2ff', settings.cell_size, settings.cell_height,
                        settings.agent_height, settings.agent_radius, settings.agent_max_climb,
@@ -152,17 +170,20 @@ def _request(settings: Settings, mesh: navigation.NavMesh, vertices, triangles, 
                        settings.detail_sample_dist, settings.detail_sample_max_error,
                        mesh.tile_width)
     out += struct.pack('<3f3f3f', *mesh.origin, *settings.bmin, *settings.bmax)
-    out += struct.pack('<I', len(vertices)) + b''.join(struct.pack('<3f', *v) for v in vertices)
-    out += struct.pack('<I', len(triangles)) + b''.join(struct.pack('<3i', *t) for t in triangles)
+    out += geometry
     if version >= 3:
-        flags = [1 if flag else 0 for flag in (blocking or [])][:len(triangles)]
-        out += bytes(flags + [0] * (len(triangles) - len(flags)))
+        out += packed_blocking if packed_blocking is not None else _pack_blocking(blocking, count)
     if version >= 4:
         out += struct.pack('<I', len(volumes))
         for number, (polygon, low, high) in enumerate(volumes, 1):
-            out += struct.pack('<BI', number, len(polygon))
+            out += struct.pack('<HI' if version >= 5 else '<BI', number, len(polygon))
             out += b''.join(struct.pack('<2f', x, z) for x, z in polygon)
             out += struct.pack('<2f', low, high)
+    if version >= 5:
+        size, bump, cells = paint
+        out += struct.pack('<2fI', size, bump, len(cells))
+        pack = struct.Struct('<iifBH').pack
+        out += b''.join(pack(*cell) for cell in cells)
     out += struct.pack('<I', len(tiles)) + b''.join(struct.pack('<2i', *t) for t in tiles)
     out += struct.pack('<I', len(links))
     for start, end, radius, bidirectional, user in links:
@@ -183,15 +204,35 @@ def _read_reply(data: bytes) -> list[tuple[int, int, bytes]]:
     return tiles
 
 
+def _run(request: bytes, helper: Path | None = None) -> list[tuple[int, int, bytes]]:
+    """Run the helper on a request."""
+    with tempfile.TemporaryDirectory(prefix='boz-navmesh-') as directory:
+        request_path = Path(directory) / 'request.bin'
+        reply_path = Path(directory) / 'tiles.bin'
+        request_path.write_bytes(request)
+        done = subprocess.run([str(helper or helper_path()), str(request_path), str(reply_path)],
+                              capture_output=True, text=True, encoding='utf-8', errors='replace',
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if done.returncode:
+            version = struct.unpack_from('<I', request, 4)[0]
+            if version >= 5 and 'cannot read request' in done.stderr:
+                raise OutdatedHelper('the navmesh builder (boz-navmesh) is too old for walkable '
+                                     'paint: update the SDK (a source checkout builds it in '
+                                     'tools/navmesh)')
+            raise ValueError(f'boz-navmesh failed: {done.stderr.strip() or done.returncode}')
+        return _read_reply(reply_path.read_bytes())
+
+
 def _align(value: int) -> int:
     return (value + 3) & ~3
 
 
-def _door_tag(flags: int, doors) -> tuple[int, int]:
-    """(flags, name hash) of a freshly built polygon: door volumes come back as 1 | id << 8."""
-    volume = flags >> 8
-    if volume and volume <= len(doors):
-        return 1 | DOOR_FLAG, doors[volume - 1][0]
+def _door_tag(flags: int, tags) -> tuple[int, int]:
+    """(flags, name hash) of a freshly built polygon: volumes and named areas come back as
+    1 | id << 8, or 0x8000 | id with version 5 requests. *tags*: the name hash of each id."""
+    number = flags & 0x7fff if flags & 0x8000 else flags >> 8
+    if number and number <= len(tags):
+        return 1 | DOOR_FLAG, tags[number - 1]
     return 1, 0
 
 
@@ -356,13 +397,7 @@ def rebuild(body: bytes, vertices_m, triangles, *, dirty=None, helper: Path | No
     doors = list(doors)[:62]
     request = _request(settings, mesh, vertices_m, triangles, grid, links, blocking,
                        [(polygon, low - 0.5, high) for _name, polygon, low, high in doors])
-    with tempfile.TemporaryDirectory(prefix='boz-navmesh-') as directory:
-        request_path = Path(directory) / 'request.bin'
-        reply_path = Path(directory) / 'tiles.bin'
-        request_path.write_bytes(request)
-        subprocess.run([str(helper or helper_path()), str(request_path), str(reply_path)],
-                       check=True, capture_output=True)
-        built = {(x, y): data for x, y, data in _read_reply(reply_path.read_bytes())}
+    built = {(x, y): data for x, y, data in _run(request, helper)}
     tolerance = settings.agent_max_climb
     # The designers' stairs are a ramp under the steps (Kino's are up to 0.8 m below the step
     # tops): a rebuilt polygon on the steps still stands on that shipped floor.
@@ -372,7 +407,7 @@ def rebuild(body: bytes, vertices_m, triangles, *, dirty=None, helper: Path | No
 
     def tag(index, centre, flags=1):
         if flags >> 8 and flags >> 8 <= len(doors):   # an added door's volume (see build)
-            return _door_tag(flags, doors)
+            return _door_tag(flags, [door[0] for door in doors])
         old = surfaces.find(centre, tolerance, sloped_tolerance)
         if old is None:
             return (1, 0) if _inside(centre, boxes, settings.agent_radius) else (0, 0)
@@ -418,8 +453,152 @@ def rebuild(body: bytes, vertices_m, triangles, *, dirty=None, helper: Path | No
     return navigation.encode(mesh), report
 
 
+class OutdatedHelper(ValueError):
+    pass
+
+
+class Builder:
+    """Builds a new map's navmesh, whole or tile by tile (the editor's live view). Input as for
+    :func:`build`; the geometry is packed once. *doors*, *links* and the paint's named areas are
+    numbered the same for any tile, so a tile built alone equals the one in the whole navmesh."""
+
+    def __init__(self, body: bytes, vertices_m, triangles, *, helper: Path | None = None,
+                 blocking=None, doors=(), links=()):
+        if not vertices_m:
+            raise ValueError('a navmesh needs walkable geometry')
+        self.helper = helper
+        self.mesh = navigation.decode(body)
+        self.settings = settings = Settings.from_raw(self.mesh.config.raw)
+        xs = [v[0] for v in vertices_m]
+        zs = [v[2] for v in vertices_m]
+        self._bounds = (min(xs), min(zs), max(xs), max(zs))
+        self._check(self._bounds)
+        self.doors = list(doors)
+        # Recast puts floor up to a cell above the geometry and Detour drops a link whose end lies
+        # below the tile's floor: links start half a cell up (Detour still finds the floor under).
+        lift = settings.cell_height / 2
+        self.link_flags = {link[4]: link[5] for link in links if len(link) > 5}
+        self.links = [((start[0], start[1] + lift, start[2]), (end[0], end[1] + lift, end[2]),
+                       radius, both, user) for start, end, radius, both, user, *_flags in links]
+        self._volumes = [(polygon, low - 0.5, high) for _name, polygon, low, high in self.doors]
+        self._geometry = _pack_geometry(vertices_m, _facing_up(vertices_m, triangles))
+        self._blocking = _pack_blocking(blocking, len(triangles)) if blocking else None
+
+    def _check(self, bounds) -> None:
+        settings = self.settings
+        if bounds[0] < settings.bmin[0] or bounds[2] > settings.bmax[0] or \
+                bounds[1] < settings.bmin[2] or bounds[3] > settings.bmax[2]:
+            raise ValueError('geometry lies outside the navmesh bounds of the template')
+
+    def grid(self, paint=None) -> list[tuple[int, int]]:
+        """Every tile the geometry or smooth floor may reach."""
+        mesh, settings, box = self.mesh, self.settings, self._bounds
+        painted = paint.bounds() if paint else None
+        if painted:
+            outside = painted[0] < settings.bmin[0] or painted[3] > settings.bmax[0] or \
+                painted[2] < settings.bmin[2] or painted[5] > settings.bmax[2]
+            if outside:
+                raise ValueError('walkable paint lies outside the navmesh bounds of the template')
+            box = (min(box[0], painted[0]), min(box[1], painted[2]),
+                   max(box[2], painted[3]), max(box[3], painted[5]))
+        columns = math.ceil((settings.bmax[0] - mesh.origin[0]) / mesh.tile_width)
+        rows = math.ceil((settings.bmax[2] - mesh.origin[2]) / mesh.tile_width)
+        first_x = max(0, math.floor((box[0] - mesh.origin[0]) / mesh.tile_width) - 1)
+        last_x = min(columns - 1, math.floor((box[2] - mesh.origin[0]) / mesh.tile_width) + 1)
+        first_y = max(0, math.floor((box[1] - mesh.origin[2]) / mesh.tile_width) - 1)
+        last_y = min(rows - 1, math.floor((box[3] - mesh.origin[2]) / mesh.tile_width) + 1)
+        return [(x, y) for y in range(first_y, last_y + 1) for x in range(first_x, last_x + 1)]
+
+    @property
+    def border(self) -> float:
+        """How far around a tile what it holds reaches (metres)."""
+        settings = self.settings
+        return (math.ceil(settings.agent_radius / settings.cell_size) + 4) * settings.cell_size
+
+    def tiles_touching(self, columns) -> set[tuple[int, int]]:
+        """The tiles that painting these columns can change."""
+        from . import navpaint
+
+        mesh, border, out = self.mesh, self.border, set()
+        for key in columns:
+            x, z = navpaint.centre(key)
+            for dx in (-border, border):
+                for dz in (-border, border):
+                    out.add((math.floor((x + dx - mesh.origin[0]) / mesh.tile_width),
+                             math.floor((z + dz - mesh.origin[2]) / mesh.tile_width)))
+        return out
+
+    def columns(self, tiles, paint) -> set[tuple[int, int]]:
+        """The painted columns that building these tiles needs."""
+        from . import navpaint
+
+        mesh, border, out = self.mesh, self.border, set()
+        for tx, ty in tiles:
+            x, z = mesh.origin[0] + tx * mesh.tile_width, mesh.origin[2] + ty * mesh.tile_width
+            low = navpaint.column(x - border, z - border)
+            high = navpaint.column(x + mesh.tile_width + border, z + mesh.tile_width + border)
+            if (high[0] - low[0] + 1) * (high[1] - low[1] + 1) < len(paint.cells):
+                out.update((i, j) for i in range(low[0], high[0] + 1)
+                           for j in range(low[1], high[1] + 1) if (i, j) in paint.cells)
+            else:
+                out.update(key for key in paint.cells if low[0] <= key[0] <= high[0] and
+                           low[1] <= key[1] <= high[1])
+        return out
+
+    def _areas(self, paint) -> list[str]:
+        return paint.used_areas() if paint else []
+
+    def request(self, tiles, paint=None) -> bytes:
+        from . import navpaint
+
+        areas = self._areas(paint)
+        number = {name: len(self.doors) + i for i, name in enumerate(areas, 1)}
+        cells = []
+        if paint:
+            cells = [(*key, height, kind, number.get(area, 0))
+                     for key, height, kind, area in paint.part(self.columns(tiles, paint)).entries()]
+        packed = None
+        if cells or len(self._volumes) > 62:
+            packed = (navpaint.CELL, paint.bump if paint else navpaint.BUMP, cells)
+        return _request(self.settings, self.mesh, None, None, tiles, self.links, None,
+                        self._volumes, packed, self._geometry, self._blocking)
+
+    def tiles(self, tiles, paint=None) -> dict[tuple[int, int], bytes]:
+        """The tiles with walkable floor among *tiles*, in the game's layout."""
+        from .hashing import iw_hash
+
+        tags = [door[0] for door in self.doors] + [iw_hash(name) for name in self._areas(paint)]
+        built = _run(self.request(sorted(tiles, key=lambda t: (t[1], t[0])), paint), self.helper)
+        out = {}
+        for x, y, stock in built:
+            data = to_boz_tile(stock, lambda index, centre, flags=1: _door_tag(flags, tags), {},
+                               self.link_flags)
+            decoded = navigation.decode_tile(data)
+            if not decoded.polys:
+                continue
+            if len(decoded.polys) > self.mesh.max_polygons:
+                raise ValueError(f'tile {(x, y)} has more polygons than the level allows')
+            out[(x, y)] = data
+        return out
+
+    def body(self, paint=None) -> bytes:
+        """The whole navmesh."""
+        mesh = self.mesh
+        built = self.tiles(self.grid(paint), paint)
+        if not built:
+            raise ValueError('Recast found no walkable floor in the geometry')
+        if len(built) > mesh.max_tiles:
+            raise ValueError(f'the navmesh needs more than {mesh.max_tiles} tiles')
+        tile_bits = max(1, math.ceil(math.log2(mesh.max_tiles)))
+        poly_bits = max(1, math.ceil(math.log2(mesh.max_polygons)))
+        mesh.tiles = [navigation.NavTile((1 << (tile_bits + poly_bits)) | (index << poly_bits),
+                                         built[key])
+                      for index, key in enumerate(sorted(built, key=lambda t: (t[1], t[0])))]
+        return navigation.encode(mesh)
+
+
 def build(body: bytes, vertices_m, triangles, *, helper: Path | None = None,
-          blocking=None, doors=(), links=()) -> bytes:
+          blocking=None, doors=(), links=(), paint=None) -> bytes:
     """A new navmesh for new geometry, on *body*'s settings and tile grid (a shipped navmesh as
     template). Every tile the geometry touches is built; all floor is plain walkable (flags 1, no
     name). Input as for :func:`rebuild`; *blocking* flags obstacle triangles that are never
@@ -428,59 +607,9 @@ def build(body: bytes, vertices_m, triangles, *, helper: Path | None = None,
     only when the door is bought. *links*: off-mesh links (start, end in metres, radius,
     bidirectional, user[, polygon flags]), as shipped levels have for window crossings (user:
     the barricade's name; flags 128, which makes zombies stop and tear the boards down; default
-    1, a plain walk)."""
-    triangles = _facing_up(vertices_m, triangles)
-    mesh = navigation.decode(body)
-    settings = Settings.from_raw(mesh.config.raw)
-    if not vertices_m:
-        raise ValueError('a navmesh needs walkable geometry')
-    columns = math.ceil((settings.bmax[0] - mesh.origin[0]) / mesh.tile_width)
-    rows = math.ceil((settings.bmax[2] - mesh.origin[2]) / mesh.tile_width)
-    xs = [v[0] for v in vertices_m]
-    zs = [v[2] for v in vertices_m]
-    if min(xs) < settings.bmin[0] or max(xs) > settings.bmax[0] or \
-            min(zs) < settings.bmin[2] or max(zs) > settings.bmax[2]:
-        raise ValueError('geometry lies outside the navmesh bounds of the template')
-    first_x = max(0, math.floor((min(xs) - mesh.origin[0]) / mesh.tile_width) - 1)
-    last_x = min(columns - 1, math.floor((max(xs) - mesh.origin[0]) / mesh.tile_width) + 1)
-    first_y = max(0, math.floor((min(zs) - mesh.origin[2]) / mesh.tile_width) - 1)
-    last_y = min(rows - 1, math.floor((max(zs) - mesh.origin[2]) / mesh.tile_width) + 1)
-    grid = [(x, y) for y in range(first_y, last_y + 1) for x in range(first_x, last_x + 1)]
-    doors = list(doors)[:62]
-    # Recast puts floor up to a cell above the geometry and Detour drops a link whose end lies
-    # below the tile's floor: links start half a cell up (Detour still finds the floor under).
-    lift = settings.cell_height / 2
-    link_flags = {link[4]: link[5] for link in links if len(link) > 5}
-    links = [((start[0], start[1] + lift, start[2]), (end[0], end[1] + lift, end[2]), radius,
-              both, user) for start, end, radius, both, user, *_flags in links]
-    request = _request(settings, mesh, vertices_m, triangles, grid, links, blocking,
-                       [(polygon, low - 0.5, high) for _name, polygon, low, high in doors])
-    with tempfile.TemporaryDirectory(prefix='boz-navmesh-') as directory:
-        request_path = Path(directory) / 'request.bin'
-        reply_path = Path(directory) / 'tiles.bin'
-        request_path.write_bytes(request)
-        subprocess.run([str(helper or helper_path()), str(request_path), str(reply_path)],
-                       check=True, capture_output=True)
-        built = _read_reply(reply_path.read_bytes())
-    tile_bits = max(1, math.ceil(math.log2(mesh.max_tiles)))
-    poly_bits = max(1, math.ceil(math.log2(mesh.max_polygons)))
-    tiles = []
-    for x, y, stock in sorted(built, key=lambda item: (item[1], item[0])):
-        data = to_boz_tile(stock, lambda index, centre, flags=1: _door_tag(flags, doors), {},
-                           link_flags)
-        decoded = navigation.decode_tile(data)
-        if not decoded.polys:
-            continue
-        if len(decoded.polys) > mesh.max_polygons:
-            raise ValueError(f'tile {(x, y)} has more polygons than the level allows')
-        if len(tiles) >= mesh.max_tiles:
-            raise ValueError(f'the navmesh needs more than {mesh.max_tiles} tiles')
-        tiles.append(navigation.NavTile((1 << (tile_bits + poly_bits)) | (len(tiles) << poly_bits),
-                                        data))
-    if not tiles:
-        raise ValueError('Recast found no walkable floor in the geometry')
-    mesh.tiles = tiles
-    return navigation.encode(mesh)
+    1, a plain walk). *paint*: a navpaint.Paint over what Recast finds."""
+    return Builder(body, vertices_m, triangles, helper=helper, blocking=blocking, doors=doors,
+                   links=links).body(paint)
 
 
 def coverage(a_tiles, b_tiles, tolerance: float = 0.3) -> float:

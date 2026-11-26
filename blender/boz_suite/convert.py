@@ -949,6 +949,8 @@ def world_to_scene(source_world: "world.World", source: Path, scene) -> None:
                 obj.name = item.name
             continue
         object_for(item, source_world.base, scene, meshes)
+    from . import walk_tab
+    walk_tab.write(scene, source_world.paint)
 
 
 def show_game_models(scene) -> int:
@@ -1093,7 +1095,8 @@ def scene_to_world(scene, problems: list | None = None) -> "world.World":
 
     prefab_links.follow_renames(scene)   # links name objects: renamed ones are followed
     problems = problems if problems is not None else []
-    result = world.World(scene.boz.base, inherit=scene.boz.inherit)
+    from . import walk_tab
+    result = world.World(scene.boz.base, inherit=scene.boz.inherit, paint=walk_tab.read(scene))
     depsgraph = bpy.context.evaluated_depsgraph_get()
     meshes: dict[str, str] = {}    # mesh data name -> world mesh name
     taken: dict[str, str] = {}     # world mesh name -> mesh data name

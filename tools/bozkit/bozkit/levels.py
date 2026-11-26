@@ -183,6 +183,7 @@ class LevelFiles:
     name: str
     groups: dict[str, group.Group] = field(default_factory=dict)
     runtime: dict = field(default_factory=dict)   # what boz.world does at level start (world.py)
+    navmesh: object = None    # new maps: the navbuild.Builder of its navmesh (for live rebuilds)
 
     def write(self, assets: str | Path) -> list[Path]:
         assets = Path(assets)

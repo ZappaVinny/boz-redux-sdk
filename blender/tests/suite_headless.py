@@ -102,6 +102,133 @@ def map_volume_checks(anchor, door):
           f"a Lure point is written with its settings ({lure.properties})")
 
 
+def walk_checks(label):
+    """Walkable paint: strokes, erasing, undo, saving, the live tiles and the problems found."""
+    walk, live_view = suite.walk_tab, suite.walk_live
+    navpaint = walk.navpaint
+    if scene.boz.inherit:
+        check("new maps" in walk.refused(scene), "an inherited map refuses paint")
+        check(live_view.live is None, "and has no live view")
+        return
+    floor = next(o for o in scene.objects if o.boz.role == "model" and o.boz.collision == "floor"
+                 and not o.boz.source)
+    check(walk.refused(scene) == "", f"a new map can be painted ({walk.refused(scene)})")
+    bpy.context.view_layer.update()
+    centre = sum((floor.matrix_world @ v.co for v in floor.data.vertices),
+                 floor.location * 0.0) / len(floor.data.vertices)
+    surface = walk.Surface(bpy.context)
+    cx, cy, cz = live_view.from_blender(centre)
+    live_view.stop()
+    walk.write(scene, navpaint.Paint())
+
+    def stroke(brush, points, radius=0.4, **options):
+        made = walk.Stroke(scene, brush, radius, surface, **options)
+        for point in points:
+            made.add(point)
+        return made
+
+    line = [(cx - 1 + i * 0.5, cy, cz) for i in range(5)]
+    bpy.ops.ed.undo_push(message="before paint")
+    made = stroke("blocked", line)
+    check(made.finish() > 100, "a stroke paints cells")
+    painted = walk.read(scene).copy()
+    off = navpaint.stale(painted, walk.near_surface(bpy.context))
+    check(not off, f"the paint is on what is there ({len(off)} of {len(painted)} off)")
+    bpy.ops.ed.undo_push(message="paint")
+    made = stroke("walkable", line)
+    made.cancel()
+    check(list(walk.read(scene).entries()) == list(painted.entries()), "a cancelled stroke changes nothing")
+    stroke("erase", line[:2]).finish()
+    check(0 < len(walk.read(scene)) < len(painted), "the eraser takes paint off")
+    bpy.ops.ed.undo_push(message="erase")
+    bpy.ops.ed.undo()
+    check(list(walk.read(bpy.context.scene).entries()) == list(painted.entries()),
+          f"undo brings a stroke back ({len(walk.read(bpy.context.scene))} of {len(painted)})")
+
+
+def walk_more_checks(label):
+    """(after undo: objects are new ones)"""
+    walk, live_view = suite.walk_tab, suite.walk_live
+    scene = bpy.context.scene
+    floor = next(o for o in scene.objects if o.boz.role == "model" and o.boz.collision == "floor"
+                 and not o.boz.source)
+    centre = sum((floor.matrix_world @ v.co for v in floor.data.vertices),
+                 floor.location * 0.0) / len(floor.data.vertices)
+    cx, cy, cz = live_view.from_blender(centre)
+    surface = walk.Surface(bpy.context)
+    paint = walk.read(scene)
+    check(bpy.ops.boz.walk_area_add("EXEC_DEFAULT", name="gate", open=False) == {"FINISHED"},
+          "a named area is added")
+    check(walk.read(scene).areas == {"gate": False} and scene.boz_walk.area == "gate", "and chosen")
+    try:
+        refused_name = bpy.ops.boz.walk_area_add("EXEC_DEFAULT", name=floor.name)
+    except RuntimeError as exc:
+        refused_name = str(exc)
+    check("taken" in str(refused_name), f"an object's name is refused ({refused_name})")
+    area = walk.Stroke(scene, "area", 0.4, surface, area="gate")
+    area.add((cx, cy, cz + 1.5))
+    check(area.finish() > 20, "the area is painted")
+    ramp = walk.Stroke(scene, "ramp", 0.5, surface)
+    ramp.add((cx - 2, cy, cz - 2))
+    ramp.add((cx, cy + 0.5, cz - 2))
+    check(ramp.finish() > 100, "a ramp is laid")
+    smooth = walk.Stroke(scene, "floor", 0.5, surface)
+    smooth.add((cx + 1.5, cy, cz - 1.0))
+    check(smooth.finish() > 50, "smooth floor is laid")
+    positions, colours = walk._drawn.geometry(paint, list(walk.read(scene).cells)[:50])
+    check(len(positions) == len(colours) and len(positions) % 6 == 0, "the paint draws")
+    source_world = link.scene_to_world(scene, [])
+    check(list(source_world.paint.entries()) == list(walk.read(scene).entries()), "the world has the paint")
+    if not LIBRARY:
+        return
+    import time
+    message = suite.preview.build(bpy.context)
+    live = live_view.live
+    check(live is not None and live.tiles, f"the walkable view is live ({message})")
+    overlay = live_view.overlay()
+    before = len(overlay.data.polygons)
+    began = time.perf_counter()
+    spot = next(tile.vertices and tuple(sum(tile.vertices[v][i] for v in poly.vertices) / len(poly.vertices)
+                                        for i in range(3))
+                for tile in live.tiles.values() for poly in tile.polys
+                if poly.flags and poly.kind == 0 and len(poly.vertices) > 3)
+    check(live.islands.polygon_at(spot, 0.4) is not None, "there is floor to block")
+    made = walk.Stroke(scene, "blocked", 0.6, surface)
+    made.add(spot)
+    made.finish()
+    took = time.perf_counter() - began
+    check(not live.dirty and len(overlay.data.polygons) > 0, "a stroke rebuilds its tiles")
+    check(live.islands.polygon_at(spot, 0.4) is None, "and closes the floor there")
+    print(f"BOZ_SUITE_INFO walk: live stroke {took * 1000:.0f} ms, {before} -> {len(overlay.data.polygons)} faces")
+    alone = {key: live.builder.tiles([key], walk.read(scene)) for key in live.tiles}
+    whole = live.builder.tiles(live.builder.grid(walk.read(scene)), walk.read(scene))
+    nav = suite.walk_live.navigation
+    check(all(whole.get(key) == got.get(key) for key, got in alone.items()), "a tile alone equals the whole")
+    check({k: (v.vertices, [(p.vertices, p.flags, p.extra) for p in v.polys]) for k, v in live.tiles.items()}
+          == {k: (d.vertices, [(p.vertices, p.flags, p.extra) for p in d.polys])
+              for k, d in ((k, nav.decode_tile(b)) for k, b in whole.items())},
+          "the live view equals a full build")
+    check(not live.stale, "painting is not a geometry change")
+    floor.location.z += 300.0
+    bpy.context.view_layer.update()
+    check(live.stale, "moving a model is")
+    found = walk.warnings(scene)
+    check(any("no surface" in m for m, _n in found), f"paint left behind is reported ({found})")
+    bpy.ops.boz.walk_stale("EXEC_DEFAULT", action="drop")
+    floor.location.z -= 300.0
+    bpy.context.view_layer.update()
+    bpy.ops.boz.walk_stale("EXEC_DEFAULT", action="drop")
+    suite.preview.build(bpy.context)
+    check(not live_view.live.stale, "Refresh brings the view up to date")
+    spawn = next(o for o in scene.objects if o.boz.source == "spawn_player_2")
+    spawn.location.x += 5000.0
+    bpy.context.view_layer.update()
+    live_view.live.stale = False
+    check(any(spawn.name in m for m, _n in walk.warnings(scene)), "a spawn off the floor is reported")
+    spawn.location.x -= 5000.0
+    bpy.context.view_layer.update()
+
+
 def sky_checks(label):
     """The Sky panel: a sky from one picture (a cross), Kino's sky, the sky box, a sky on a face."""
     from PIL import Image
@@ -1305,6 +1432,7 @@ if source.inherit:
     tagged = sum(1 for tile in mesh.tiles for poly, _tri in nav.decode_tile(tile.data).triangles()
                  if poly.extra == want)
     check(tagged > 0, f"the blocking scripted wall's floor is tagged for its script ({tagged})")
+    walk_checks("inherited")
     message = suite.preview.build(bpy.context)
     navmesh = bpy.data.collections[suite.preview.COLLECTIONS["navmesh"]]
     check(navmesh.objects, f"the walkable area shows ({message})")
@@ -1562,15 +1690,19 @@ if LIBRARY:
     weapon_checks("generated")
     own_model_checks("generated", asset_checks("generated"))
     sky_checks("generated")
+    walk_more_checks("generated")
     saved, data = build_and_compile("generated")
     weapon_build_checks("generated", data)
     if LIBRARY:
         check("skies = " in data and '"dusk"' in data, "the skies are in the runtime data")
     check("Shrine.Vault" in data, "the nested prefab is in the runtime data")
+    check('walkable = ' in data and 'gate = ' in data and 'open = false' in data, "the named area is in the runtime data")
+    check((project / "source" / "walkable.json").is_file(), "the paint is saved")
     check("Hall_Zone" in data and "sectors = " in data, "zones and sectors are in the runtime data")
     check("Wormhole.Spot_1" in data, "the Wormhole's spots are in the runtime data")
     check('class = "Teleporter"' in data and '"Wormhole.Spot_1"' in data.split("links = ", 1)[-1],
           "the Teleporter's class and links are in the runtime data")
 if LIBRARY:
     suite.prefab_library.rebuild(None)   # the tests used the real palette folder: clear it
+walk_checks("last")     # undo replaces every object: after everything else
 print("BOZ_SUITE_OK")

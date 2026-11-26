@@ -123,7 +123,8 @@ local SYSTEMS = {audio = "boz.systems.audio", camera = "boz.systems.camera",
                  stats = "boz.game.stats", fly = "boz.game.fly", deadops = "boz.game.deadops",
                  weapons = "boz.engine.weapons", map = "boz.engine.map",
                  sectors = "boz.engine.sectors", online = "boz.systems.online",
-                 animation = "boz.engine.animation", sky = "boz.systems.sky"}
+                 animation = "boz.engine.animation", sky = "boz.systems.sky",
+                 walkable = "boz.systems.walkable"}
 
 return setmetatable(boz, {__index = function(_, key)
     local path = SYSTEMS[key]

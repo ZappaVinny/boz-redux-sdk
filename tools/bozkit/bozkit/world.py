@@ -25,7 +25,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import levels, links, maps, png, spec_fields
+from . import levels, links, maps, navpaint, png, spec_fields
 from .hashing import iw_hash
 
 # What a model does in the game: walking (players and zombies both move on the navmesh) and
@@ -207,6 +207,7 @@ class Layout:
     removed: list[str] = field(default_factory=list)   # base level entities taken out (0x hashes)
     weapons: list = field(default_factory=list)   # bozkit.weapons.WeaponDef: the project's weapons
     boxes: list[MapBox] = field(default_factory=list)   # sectors, zones and portals
+    paint: navpaint.Paint = field(default_factory=navpaint.Paint)   # over the generated navmesh
 
 
 def bgra_to_rgba(bgra: bytes) -> bytes:
@@ -586,6 +587,7 @@ class World:
     models: list[Model] = field(default_factory=list)
     volumes: list[Volume] = field(default_factory=list)
     prefabs: list[Prefab] = field(default_factory=list)
+    paint: navpaint.Paint = field(default_factory=navpaint.Paint)   # over the generated navmesh
 
     def objects(self):
         return [*self.models, *self.volumes, *self.prefabs]
@@ -748,6 +750,7 @@ def save(world: World, source: str | Path) -> None:
     lines += _lines('volumes', [object_json(v) for v in world.volumes])
     lines += _lines('prefabs', [object_json(p) for p in world.prefabs], last=True) + ['}']
     (source / 'world.json').write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+    navpaint.save(world.paint, source)
 
 
 def load(source: str | Path) -> World:
@@ -771,6 +774,10 @@ def load(source: str | Path) -> World:
     except (KeyError, TypeError, ValueError) as exc:
         raise WorldError(f'world.json: {exc}') from exc
     _load_chalk_images(source, world.prefabs)
+    try:
+        world.paint = navpaint.load(source)
+    except navpaint.PaintError as exc:
+        raise WorldError(str(exc)) from exc
     return world
 
 
@@ -837,6 +844,7 @@ def validate(world: World) -> list[str]:
     problems = []
     if world.base not in maps.SHIPPED:
         problems.append(f'base level {world.base!r} is not one of the game\'s levels')
+    problems += navpaint.check(world.paint, object_names(world))
     meshes = {mesh.name for mesh in world.meshes}
     for mesh in world.meshes:
         _check_mesh(mesh, f'mesh {mesh.name!r}', problems)
@@ -1048,7 +1056,7 @@ def lower(world: World, refs: ScriptRefs | None = None) -> Layout:
     collision, tagged walkable area): ones with a script or a class, ones a script names (refs)
     and ones marked switchable in older projects. The rest is baked into the level."""
     refs = refs or ScriptRefs()
-    layout = Layout(world.base, inherit=world.inherit, removed=list(world.removed))
+    layout = Layout(world.base, inherit=world.inherit, removed=list(world.removed), paint=world.paint)
     meshes = {mesh.name: mesh for mesh in world.meshes}
     variants: dict[tuple, str] = {}
     used_prop_names: set = set()

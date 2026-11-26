@@ -448,6 +448,18 @@ def faces_of(source, entry: dict, read=None) -> dict:
     return sky_faces(source, entry)
 
 
+def attach(layout, source, read) -> dict:
+    """Give a world every sky of its project (scripts may switch between them); returns what the
+    map's runtime data says about them. Raises SkyError."""
+    used = {t.sky for m in layout.meshes for t in m.textures if t.sky}
+    problems = check_skies(source, used)
+    if problems:
+        raise SkyError('; '.join(problems))
+    names = [s['name'] for s in load_skies(source)]
+    layout.skies = cubes_for(source, read, names)
+    return {'names': names, 'used': sorted(used)}
+
+
 def check_skies(source, used: set[str]) -> list[str]:
     """Problems: skies the map uses that are not defined, and broken sky folders."""
     problems = []

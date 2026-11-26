@@ -34,7 +34,7 @@ MARKER_COLOURS = {
 # Shape colour by role: solid collision, ghost (pass-through trigger) volume, interaction reach.
 SHAPE_COLOURS = {"solid": (1.0, 0.15, 0.1), "ghost": (0.1, 1.0, 0.3), "reach": (1.0, 0.85, 0.1)}
 NAV_COLOURS = {"walkable": (0.15, 0.45, 1.0), "door": (1.0, 0.5, 0.1), "jump": (1.0, 1.0, 1.0),
-               "tagged": (0.7, 0.45, 1.0)}
+               "tagged": (0.7, 0.45, 1.0), "unreachable": (1.0, 0.1, 0.7)}
 GLYPH_SIZE = 12.0
 
 

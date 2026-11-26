@@ -79,14 +79,15 @@ def build(context) -> str:
         raise ValueError("the preview needs the game data: build the asset library in the launcher")
     problems = []
     source = convert.scene_to_world(link.map_scene(), problems)
-    from ._bozkit import assets, weapons
+    from ._bozkit import assets, sky, weapons
     try:
+        sky.attach(source, project.root / "source", pack.read)
         # The project's own weapons too, as Build & Run compiles it (wall buys may sell them).
         defs = weapons.load_defs(project.root / "source")
         weapons.attach_models(defs, project.root / "source")
         assets.attach(source, project.root / "source")
         files = world_compile.compile_world(pack, project.map_name, source, None, weapons=defs)
-    except (world.WorldError, levels.LevelError, weapons.WeaponError) as exc:
+    except (world.WorldError, levels.LevelError, weapons.WeaponError, sky.SkyError) as exc:
         raise ValueError(str(exc)) from None
     statics = files.groups[f"{project.map_name}_statics.group.bin"]
     items = _scene_meshes(statics, project.map_name)
@@ -111,6 +112,8 @@ def build(context) -> str:
         found = bpy.data.collections[name]
         if found.name.startswith(project.map_name) and not found.objects and not found.children:
             bpy.data.collections.remove(found)
+    from . import walk_live
+    walk_live.start(files.navmesh)
     scene_view.apply_visibility(context)
     return (f"walkable area {shown.get('navmesh', 0)} polygons, collision "
             f"{shown.get('collision', 0)} triangles")
@@ -238,7 +241,7 @@ class BOZ_PT_show(Panel):
         layout.label(text="Markers: entities without a model, coloured by type")
         layout.label(text="Volumes: your volumes and the shipped level's (arrow: which)")
         layout.label(text="Links: power, traps, doors and what they unlock")
-        layout.label(text="Walkable: blue floor, orange behind doors (Refresh after edits)")
+        layout.label(text="Walkable: blue floor, orange behind doors, pink where nobody gets")
 
 
 BOX_EDGES = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7),

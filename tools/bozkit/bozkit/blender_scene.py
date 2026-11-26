@@ -1244,7 +1244,7 @@ def navmesh_input(parsed: dict[str, group.Group]):
     return vertices, triangles
 
 
-NAV_SLOTS = ('walkable', 'door', 'jump', 'tagged')
+NAV_SLOTS = ('walkable', 'door', 'jump', 'tagged', 'unreachable')
 
 
 def navmesh_meshes(path: str, item: group.Resource, index: int, group_name: str) -> SceneMesh:
