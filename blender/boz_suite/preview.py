@@ -64,8 +64,8 @@ def clear(kind: str) -> None:
             bpy.data.meshes.remove(data)
 
 
-def build(context) -> str:
-    """Compile the scene's world and show its navmesh and collision. Returns a summary."""
+def _prepare():
+    """What compiling needs, read on the main thread: (project, game pack, world, weapons)."""
     from . import link
 
     project = link.current_project()
@@ -79,6 +79,11 @@ def build(context) -> str:
         raise ValueError("the preview needs the game data: build the asset library in the launcher")
     problems = []
     source = convert.scene_to_world(link.map_scene(), problems)
+    return project, pack, source
+
+
+def _compile(project, pack, source):
+    """Compile the world (no Blender data: runs beside the editor)."""
     from ._bozkit import assets, sky, weapons
     try:
         sky.attach(source, project.root / "source", pack.read)
@@ -86,9 +91,15 @@ def build(context) -> str:
         defs = weapons.load_defs(project.root / "source")
         weapons.attach_models(defs, project.root / "source")
         assets.attach(source, project.root / "source")
-        files = world_compile.compile_world(pack, project.map_name, source, None, weapons=defs)
+        return world_compile.compile_world(pack, project.map_name, source, None, weapons=defs)
     except (world.WorldError, levels.LevelError, weapons.WeaponError, sky.SkyError) as exc:
         raise ValueError(str(exc)) from None
+
+
+def _show(context, project, files) -> str:
+    """Draw a compiled map's navmesh and collision. Returns a summary."""
+    from . import link
+
     statics = files.groups[f"{project.map_name}_statics.group.bin"]
     items = _scene_meshes(statics, project.map_name)
     shown = {}
@@ -119,6 +130,61 @@ def build(context) -> str:
             f"{shown.get('collision', 0)} triangles")
 
 
+def build(context) -> str:
+    """Compile the scene's world and show its navmesh and collision (all at once). Returns a
+    summary."""
+    project, pack, source = _prepare()
+    return _show(context, project, _compile(project, pack, source))
+
+
+_job: dict = {"thread": None}
+
+
+def build_beside(then=None) -> None:
+    """build(), with the compiling on a thread so the editor keeps answering; *then(message)*
+    runs on the main thread when it is shown (message None: it failed, see the log)."""
+    from . import link
+    import threading
+
+    if _job.get("thread") is not None:
+        link.append_log("sdk   preview: still compiling")
+        return
+    project, pack, source = _prepare()
+
+    def work():
+        try:
+            _job["result"] = ("done", _compile(project, pack, source))
+        except (ValueError, OSError) as exc:
+            _job["result"] = ("error", str(exc))
+        except Exception as exc:  # noqa: BLE001 - a bug: keep its traceback for the log
+            import traceback
+            print(traceback.format_exc())
+            _job["result"] = ("error", f"{type(exc).__name__}: {exc} (details in the console)")
+
+    _job.update(thread=threading.Thread(target=work, daemon=True), result=None)
+    _job["thread"].start()
+    link.append_log("sdk   preview: compiling the map…")
+
+    def finish():
+        thread = _job.get("thread")
+        if thread is not None and thread.is_alive():
+            return 0.25
+        _job["thread"] = None
+        kind, value = _job.get("result") or ("error", "the compile stopped")
+        if kind == "error":
+            link.append_log(f"sdk   preview failed: {value}")
+            if then:
+                then(None)
+            return None
+        message = _show(bpy.context, project, value)
+        link.append_log(f"sdk   preview: {message}")
+        if then:
+            then(message)
+        return None
+
+    bpy.app.timers.register(finish, first_interval=0.25)
+
+
 def has_preview(kind: str) -> bool:
     collection = bpy.data.collections.get(COLLECTIONS[kind])
     return bool(collection and collection.objects)
@@ -140,25 +206,26 @@ class BOZ_OT_preview(Operator):
             setattr(link.map_scene(), switch, False)
             return {"FINISHED"}
         if not has_preview(self.kind):
-            if not _rebuild(self, context):
+            def shown(message, switch=switch):
+                if message is not None:
+                    setattr(link.map_scene(), switch, True)
+            if not _rebuild(self, shown):
                 return {"CANCELLED"}
+            return {"FINISHED"}
         setattr(link.map_scene(), switch, True)
         return {"FINISHED"}
 
 
-def _rebuild(operator, context) -> bool:
+def _rebuild(operator, then=None) -> bool:
+    """Compile and show beside the editor (the window keeps answering). False: it could not start."""
     from . import link
-    context.window_manager.progress_begin(0, 1)
     try:
-        message = build(context)
+        build_beside(then)
     except (ValueError, OSError) as exc:
         operator.report({"ERROR"}, f"Preview failed: {exc}")
         link.append_log(f"sdk   preview failed: {exc}")
         return False
-    finally:
-        context.window_manager.progress_end()
-    link.append_log(f"sdk   preview: {message}")
-    operator.report({"INFO"}, f"Preview: {message}")
+    operator.report({"INFO"}, "Compiling the map… the preview shows when it is done")
     return True
 
 
@@ -169,7 +236,7 @@ class BOZ_OT_preview_refresh(Operator):
     bl_options = {"REGISTER"}
 
     def execute(self, context):
-        if not _rebuild(self, context):
+        if not _rebuild(self):
             return {"CANCELLED"}
         return {"FINISHED"}
 

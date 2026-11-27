@@ -130,10 +130,8 @@ def publish_problems(data: dict | None = None) -> None:
 
 def base_level() -> str:
     source = link.source_dir()
-    try:
-        return bworld.load(source).base if source else "kino"
-    except Exception:
-        return "kino"
+    # Only the base: a full load reads every mesh and texture (seconds on a big imported map).
+    return bworld.base_of(source) if source else "kino"
 
 
 def base_label() -> str:

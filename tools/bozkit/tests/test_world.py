@@ -35,6 +35,23 @@ class WorldTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.source = Path(self.temp.name) / 'source'
 
+    def test_texture_plan_is_where_save_puts_textures(self):
+        shared = world.Texture(4, 4, bytes(range(64)))
+        own = world.Texture(4, 4, bytes(64))
+        light = world.Texture(4, 4, bytes([7]) * 64)
+        first = crate_mesh(shared)
+        second = world.Mesh('barrel', first.vertices, first.uvs, first.triangles, [own, shared],
+                            face_textures=[1], uvs2=list(first.uvs), lightmaps=[light, shared],
+                            face_lightmaps=[0], lightmap_modes=[0, 5])
+        built = world.World(meshes=[first, second])
+        plan = world.texture_plan(built.meshes)
+        written = world.save(built, self.source)
+        self.assertEqual(plan, written)
+        self.assertEqual(plan[world.texture_key(shared)], 'textures/crate.png')
+        self.assertEqual(plan[world.texture_key(light)], 'textures/barrel_lm0.png')
+        for relative in written.values():
+            self.assertTrue((self.source / relative).is_file(), relative)
+
     def tearDown(self):
         self.temp.cleanup()
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import json
 import re
 import shutil
@@ -92,6 +93,14 @@ class Mesh:
     face_textures: list[int] = field(default_factory=list)  # per triangle; empty: all 0
     shape: str = 'mesh'
     script: dict = field(default_factory=dict)   # level meshes only (SCRIPT_DEFAULTS)
+    # Baked lighting (optional): RGBA per vertex, multiplied with the texture; lightmaps read
+    # with a second UV set, per triangle an index into lightmaps (-1: none) and per lightmap how
+    # it combines (the material's texture stage 1 mode: 0 multiply, 5 multiply x2).
+    colours: list[tuple[int, int, int, int]] = field(default_factory=list)
+    uvs2: list[tuple[float, float]] = field(default_factory=list)
+    lightmaps: list[Texture] = field(default_factory=list)
+    face_lightmaps: list[int] = field(default_factory=list)
+    lightmap_modes: list[int] = field(default_factory=list)
 
     def faces(self) -> list[int]:
         return self.face_textures or [0] * len(self.triangles)
@@ -102,6 +111,11 @@ class Mesh:
         if self.double_sided:
             return triangles + [(a, c, b) for a, b, c in triangles], faces + faces
         return triangles, list(faces)
+
+    def lightmap_faces(self) -> list[int]:
+        """Per drawn triangle (as model_triangles) its lightmap, -1 for none."""
+        faces = self.face_lightmaps or [-1] * len(self.triangles)
+        return faces + faces if self.double_sided else list(faces)
 
 
 UNIT = (1.0, 1.0, 1.0)
@@ -227,6 +241,12 @@ def read_texture(path: Path) -> Texture:
     return Texture(image.width, image.height, image.tobytes('raw', 'BGRA'))
 
 
+
+def texture_key(texture: Texture) -> tuple:
+    """Identifies a texture by its pixels: textures with the same key are the same picture."""
+    return texture.width, texture.height, hashlib.sha1(texture.bgra).digest()
+
+
 def write_texture(texture: Texture, path: Path) -> None:
     path.write_bytes(png.write_rgba(texture.width, texture.height, bgra_to_rgba(texture.bgra)))
 
@@ -244,22 +264,60 @@ def texture_files(name: str, count: int) -> list[str]:
     return [f'textures/{name}.png' if i == 0 else f'textures/{name}_{i}.png' for i in range(count)]
 
 
-def _write_mesh(source: Path, folder: str, mesh: Mesh) -> dict:
+def _lightmap_file(name: str, index: int) -> str:
+    return f'textures/{name}_lm{index}.png'
+
+
+def texture_plan(meshes: list[Mesh]) -> dict:
+    """Where save() puts each texture of these meshes: {texture_key: 'textures/<file>.png'},
+    without writing anything (a texture several meshes use goes to the first one's file)."""
+    plan: dict = {}
+    for mesh in meshes:
+        for texture, relative in zip(mesh.textures, texture_files(mesh.name, len(mesh.textures))):
+            if not texture.sky:
+                plan.setdefault(texture_key(texture), relative)
+        for index, texture in enumerate(mesh.lightmaps):
+            plan.setdefault(texture_key(texture), _lightmap_file(mesh.name, index))
+    return plan
+
+
+def _write_mesh(source: Path, folder: str, mesh: Mesh, written: dict | None = None) -> dict:
+    """*written*: texture pixels already written in this save -> their file (shared textures
+    are written once)."""
     data = {'vertices': [list(v) for v in mesh.vertices],
             'uvs': [[round(u, 6), round(v, 6)] for u, v in mesh.uvs],
             'triangles': [list(t) for t in mesh.triangles]}
     if any(mesh.face_textures):
         data['materials'] = list(mesh.face_textures)
+    if mesh.colours:
+        data['colours'] = [list(c) for c in mesh.colours]
+    if mesh.uvs2:
+        data['uvs2'] = [[round(u, 6), round(v, 6)] for u, v in mesh.uvs2]
+    if mesh.lightmaps:
+        data['lightmaps'] = list(mesh.face_lightmaps or [-1] * len(mesh.triangles))
     (source / folder / f'{mesh.name}.json').write_text(json.dumps(data, separators=(',', ':'))
                                                        + '\n', encoding='utf-8', newline='\n')
+
+    def put(texture: Texture, relative: str) -> str:
+        if written is None:
+            write_texture(texture, source / relative)
+            return relative
+        key = texture_key(texture)
+        if key not in written:
+            write_texture(texture, source / relative)
+            written[key] = relative
+        return written[key]
+
     files = texture_files(mesh.name, len(mesh.textures))
     for index, (texture, relative) in enumerate(zip(mesh.textures, files)):
-        if texture.sky:
-            files[index] = SKY_PREFIX + texture.sky
-        else:
-            write_texture(texture, source / relative)
+        files[index] = SKY_PREFIX + texture.sky if texture.sky else put(texture, relative)
     item = {'name': mesh.name, 'file': f'{folder}/{mesh.name}.json', 'textures': files,
             'collision': mesh.collision}
+    if mesh.lightmaps:
+        modes = mesh.lightmap_modes or [0] * len(mesh.lightmaps)
+        item['lightmaps'] = [{'file': put(texture, _lightmap_file(mesh.name, index)),
+                              'mode': int(modes[index])}
+                             for index, texture in enumerate(mesh.lightmaps)]
     if folder == 'props':
         item['shape'] = mesh.shape
     item['double_sided'] = mesh.double_sided
@@ -295,21 +353,38 @@ def _inside(source: Path, relative: str) -> Path:
     return path
 
 
-def _read_mesh(source: Path, item: dict, default_collision: str) -> Mesh:
+def _read_mesh(source: Path, item: dict, default_collision: str, cache: dict | None = None) -> Mesh:
     name = str(item.get('name', ''))
+    cache = {} if cache is None else cache
+
+    def cached(path: Path) -> Texture:   # meshes share texture files: read each once
+        if path not in cache:
+            cache[path] = read_texture(path)
+        return cache[path]
+
     try:
         geometry = json.loads(_inside(source, item['file']).read_text(encoding='utf-8'))
         files = item.get('textures') or [item['texture']]
         textures = [sky_texture(relative[len(SKY_PREFIX):]) if relative.startswith(SKY_PREFIX)
-                    else read_texture(_inside(source, relative)) for relative in files]
+                    else cached(_inside(source, relative)) for relative in files]
     except (KeyError, OSError, ValueError) as exc:
         raise WorldError(f'{name!r}: {exc}') from exc
+    try:
+        lightmaps = [cached(_inside(source, str(entry['file'])))
+                     for entry in item.get('lightmaps', [])]
+    except (KeyError, OSError, ValueError, TypeError) as exc:
+        raise WorldError(f'{name!r}: lightmap: {exc}') from exc
     return Mesh(name, [tuple(int(round(c)) for c in v) for v in geometry['vertices']],
                 [tuple(map(float, uv)) for uv in geometry['uvs']],
                 [tuple(map(int, t)) for t in geometry['triangles']], textures,
                 str(item.get('collision', default_collision)), bool(item.get('double_sided', False)),
                 [int(i) for i in geometry.get('materials', [])], str(item.get('shape', 'mesh')),
-                dict(item.get('script', {})))
+                dict(item.get('script', {})),
+                colours=[tuple(int(c) for c in colour) for colour in geometry.get('colours', [])],
+                uvs2=[tuple(map(float, uv)) for uv in geometry.get('uvs2', [])],
+                lightmaps=lightmaps,
+                face_lightmaps=[int(i) for i in geometry.get('lightmaps', [])] if lightmaps else [],
+                lightmap_modes=[int(entry.get('mode', 0)) for entry in item.get('lightmaps', [])])
 
 
 def _check_mesh(mesh: Mesh, label: str, problems: list[str]) -> None:
@@ -332,6 +407,23 @@ def _check_mesh(mesh: Mesh, label: str, problems: list[str]) -> None:
         problems.append(f'{label}: a triangle uses a vertex that does not exist')
     if not mesh.textures:
         problems.append(f'{label}: needs a texture')
+    if mesh.colours and (len(mesh.colours) != len(mesh.vertices)
+                         or any(len(c) != 4 or any(not 0 <= x <= 255 for x in c) for c in mesh.colours)):
+        problems.append(f'{label}: needs one RGBA colour (0-255) per vertex')
+    if mesh.uvs2 and len(mesh.uvs2) != len(mesh.vertices):
+        problems.append(f'{label}: needs one lightmap UV per vertex')
+    if any(not -8.0 <= c < 8.0 for uv in mesh.uvs2 for c in uv):
+        problems.append(f'{label}: lightmap texture coordinates must stay between -8 and 8')
+    if mesh.lightmaps and (len(mesh.face_lightmaps) != len(mesh.triangles)
+                           or any(not -1 <= i < len(mesh.lightmaps) for i in mesh.face_lightmaps)):
+        problems.append(f'{label}: a triangle uses a lightmap that does not exist')
+    if mesh.lightmaps and len(mesh.lightmap_modes) not in (0, len(mesh.lightmaps)):
+        problems.append(f'{label}: needs one mode per lightmap')
+    for lightmap in mesh.lightmaps:
+        try:
+            lightmap.check(f'{label} lightmap')
+        except WorldError as exc:
+            problems.append(str(exc))
     if mesh.face_textures and (len(mesh.face_textures) != len(mesh.triangles)
                                or max(mesh.face_textures) >= len(mesh.textures)):
         problems.append(f'{label}: a triangle uses a texture that does not exist')
@@ -713,29 +805,35 @@ def object_from_json(item: dict):
                   links=links.clean(item.get('links', {})), **place, **common)
 
 
-def _write_meshes(source: Path, meshes: list[Mesh]) -> tuple[list[dict], set]:
+def _write_meshes(source: Path, meshes: list[Mesh], written: dict | None = None) \
+        -> tuple[list[dict], set]:
     (source / 'meshes').mkdir(parents=True, exist_ok=True)
     (source / 'textures').mkdir(parents=True, exist_ok=True)
     items, wanted = [], set()
+    written = {} if written is None else written
     for mesh in meshes:
-        item = _write_mesh(source, 'meshes', mesh)
+        item = _write_mesh(source, 'meshes', mesh, written)
         item.pop('collision', None)
         item.pop('shape', None)
         items.append(item)
         wanted.add(item['file'])
         wanted.update(item['textures'])
+        wanted.update(entry['file'] for entry in item.get('lightmaps', []))
     return items, wanted
 
 
 def _read_meshes(source: Path, data: dict) -> list[Mesh]:
-    return [_read_mesh(source, item, 'solid') for item in data.get('meshes', [])]
+    cache: dict = {}
+    return [_read_mesh(source, item, 'solid', cache) for item in data.get('meshes', [])]
 
 
-def save(world: World, source: str | Path) -> None:
+def save(world: World, source: str | Path) -> dict:
     """Write *world* into a project's source folder (format 3), removing files it no longer
-    uses (prefab library files in source/prefabs are left alone)."""
+    uses (prefab library files in source/prefabs are left alone). Returns where each texture
+    went: {texture_key: 'textures/<file>.png'} (the editor points its images there)."""
     source = Path(source)
-    meshes, wanted = _write_meshes(source, world.meshes)
+    written: dict = {}
+    meshes, wanted = _write_meshes(source, world.meshes, written)
     for folder in ('meshes', 'props', 'textures'):
         if (source / folder).is_dir():
             for old in (source / folder).iterdir():
@@ -751,6 +849,16 @@ def save(world: World, source: str | Path) -> None:
     lines += _lines('prefabs', [object_json(p) for p in world.prefabs], last=True) + ['}']
     (source / 'world.json').write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
     navpaint.save(world.paint, source)
+    return written
+
+
+def base_of(source: str | Path) -> str:
+    """The base level of a project's world, read without loading its meshes and textures."""
+    try:
+        data = json.loads((Path(source) / 'world.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 'kino'
+    return str(data.get('base', 'kino')) if isinstance(data, dict) else 'kino'
 
 
 def load(source: str | Path) -> World:

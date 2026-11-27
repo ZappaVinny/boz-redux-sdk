@@ -21,6 +21,7 @@ One Blender unit is one game centimetre; Blender's Z is the game's Y.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 from collections import defaultdict
@@ -107,12 +108,22 @@ def strip_part_name(obj) -> None:
         obj.name = obj.boz.part_name or without_suffix(obj.name.split(PART_SEPARATOR)[-1])
 
 
+def _pixels_key(texture: "world.Texture") -> str:
+    return f"{texture.width}x{texture.height}:{hashlib.sha1(texture.bgra).hexdigest()[:20]}"
+
+
 def image_from_texture(name: str, texture: "world.Texture", path: Path | None):
     if path is not None and path.is_file():
         image = bpy.data.images.load(str(path), check_existing=True)
         image.reload()
         return image
+    # Shared textures are saved once: another mesh's image with the same pixels is this one.
+    key = _pixels_key(texture)
+    found = next((image for image in bpy.data.images if image.get("boz_pixels") == key), None)
+    if found is not None:
+        return found
     image = bpy.data.images.new(name, width=texture.width, height=texture.height, alpha=True)
+    image["boz_pixels"] = key
     stride = texture.width * 4
     rgba = world.bgra_to_rgba(texture.bgra)
     values = []
@@ -124,8 +135,57 @@ def image_from_texture(name: str, texture: "world.Texture", path: Path | None):
     return image
 
 
-def material_for(name: str, image):
-    """A project material as the game draws it: the texture, unlit (no scene lighting)."""
+def point_images(source: Path, files: dict) -> list:
+    """Point every image a mesh used (in the save's texture_cache) at the file that holds, or
+    is about to hold, its pixels: *files* is world.texture_plan or what world.save returned
+    (texture key -> 'textures/<file>.png'). Saving names texture files after meshes and
+    removes unused ones, so an image could otherwise point at a file that is gone or holds
+    another picture. Images of the modder's own files outside the textures folder stay.
+    Returns the images moved (reload them once their files are written)."""
+    root = Path(source)
+    textures = (root / "textures").resolve()
+    moved = []
+    for image in bpy.data.images:
+        texture = _TEXTURES.get(image.as_pointer())
+        if texture is None or image.packed_file:
+            continue
+        if image.source == "FILE" and image.filepath:
+            path = Path(bpy.path.abspath(image.filepath)).resolve()
+            if path.parent != textures:
+                continue
+        elif image.source == "GENERATED" and "boz_pixels" in image:
+            path = None     # made from a mesh's pixels: from now on read from its file
+        else:
+            continue
+        relative = files.get(world.texture_key(texture))
+        if relative is None:
+            continue
+        target = (root / relative).resolve()
+        if target != path or image.is_dirty:
+            image.filepath = str(target)
+            image.source = "FILE"
+            moved.append(image)
+    return moved
+
+
+def relink_images(source: Path, written: dict, moved=()) -> int:
+    """After world.save: point the images at their files (point_images) and reload the ones
+    moved now or before the save (*moved*). Returns how many were reloaded."""
+    images = {image.as_pointer(): image for image in list(moved) + point_images(source, written)}
+    for image in images.values():
+        image.reload()
+    return len(images)
+
+
+LIGHTMAP_NODE = "BOZ Lightmap"
+COLOUR_ATTRIBUTE = "BOZ Colour"
+LIGHTMAP_UVS = "UVMap2"
+
+
+def material_for(name: str, image, lightmap=None, mode: int = 0, colours: bool = False):
+    """A project material as the game draws it: the texture, unlit (no scene lighting); with
+    baked lighting, times the vertex colours and the lightmap (on the second UV map; mode 5
+    doubles it, as texture stage 1 does)."""
     material = bpy.data.materials.new(name)
     material.use_nodes = True
     nodes, links = material.node_tree.nodes, material.node_tree.links
@@ -136,9 +196,163 @@ def material_for(name: str, image):
     node.interpolation = "Closest"
     emission = nodes.new("ShaderNodeEmission")
     output = nodes.new("ShaderNodeOutputMaterial")
-    links.new(node.outputs["Color"], emission.inputs["Color"])
+    colour = node.outputs["Color"]
+    if colours:
+        attribute = nodes.new("ShaderNodeVertexColor")
+        attribute.layer_name = COLOUR_ATTRIBUTE
+        colour = _multiply(nodes, links, colour, attribute.outputs["Color"])
+    if lightmap is not None:
+        uv = nodes.new("ShaderNodeUVMap")
+        uv.uv_map = LIGHTMAP_UVS
+        light = nodes.new("ShaderNodeTexImage")
+        light.name = LIGHTMAP_NODE
+        light.image = lightmap
+        links.new(uv.outputs["UV"], light.inputs["Vector"])
+        colour = _multiply(nodes, links, colour, light.outputs["Color"])
+        if mode == 5:
+            colour = _multiply(nodes, links, colour, (2.0, 2.0, 2.0, 1.0))
+        material["boz_lightmap_mode"] = int(mode)
+    links.new(colour, emission.inputs["Color"])
     links.new(emission.outputs["Emission"], output.inputs["Surface"])
+    show_see_through(material)
     return material
+
+
+def show_see_through(material) -> bool:
+    """A project material whose texture has see-through texels drawn blended by its alpha, as
+    the game's compiler makes it (maps saved before this get it when they open). Returns whether
+    the material changed."""
+    if material is None or not material.use_nodes:
+        return False
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    primary, output = nodes.get("BOZ Primary"), nodes.get("Material Output")
+    if primary is None or primary.type != "TEX_IMAGE" or primary.image is None or output is None \
+            or nodes.get("BOZ See-through") is not None or not see_through(primary.image):
+        return False
+    surface = output.inputs["Surface"]
+    if not surface.links:
+        return False
+    shader = surface.links[0].from_socket
+    clear = nodes.new("ShaderNodeBsdfTransparent")
+    mix = nodes.new("ShaderNodeMixShader")
+    mix.name = "BOZ See-through"
+    links.new(primary.outputs["Alpha"], mix.inputs["Fac"])
+    links.new(clear.outputs["BSDF"], mix.inputs[1])
+    links.new(shader, mix.inputs[2])
+    links.new(mix.outputs["Shader"], surface)
+    material.surface_render_method = "BLENDED"
+    return True
+
+
+SEE_THROUGH_KEY = "boz_see_through"
+
+
+def see_through(image) -> bool:
+    """Whether an image has clearly see-through texels (alpha under half), as the game's
+    compiler decides; remembered on the image."""
+    if SEE_THROUGH_KEY not in image:
+        width, height = image.size
+        if not width or not height or image.channels < 4:
+            return False
+        import numpy
+        pixels = numpy.empty(width * height * 4, dtype=numpy.float32)
+        image.pixels.foreach_get(pixels)
+        image[SEE_THROUGH_KEY] = bool(pixels[3::4].min() < 0.5)
+    return bool(image[SEE_THROUGH_KEY])
+
+
+SHARED_KEY = "boz_shared"   # materials meshes share: the same texture, lightmap and mode
+OWN_KEY = "boz_own"         # a mesh's own copy (Make own): never merged back
+
+
+def shared_material(name: str, image, lightmap=None, mode: int = 0, colours: bool = False):
+    """material_for, shared by every mesh with the same texture, lightmap, mode and colours:
+    one material (and one viewport shader) per look instead of one per mesh. Editing a shared
+    material's texture gives that mesh its own copy first (own_material)."""
+    key = "\t".join((image.name if image else "", lightmap.name if lightmap else "",
+                      str(int(mode)), str(bool(colours))))
+    found = _SHARED.get(key)
+    if found is not None and found.name in bpy.data.materials and found.get(SHARED_KEY) == key:
+        return found
+    found = next((m for m in bpy.data.materials if m.get(SHARED_KEY) == key), None)
+    if found is None:
+        found = material_for(name, image, lightmap, mode, colours)
+        found[SHARED_KEY] = key
+    _SHARED[key] = found
+    return found
+
+
+_SHARED: dict = {}
+
+
+def share_materials() -> int:
+    """Maps saved with a material per mesh: meshes whose materials draw the same (texture,
+    lightmap, mode, vertex colours) use one shared material. Returns how many were merged."""
+    merged = 0
+    for data in bpy.data.meshes:
+        for index, material in enumerate(data.materials):
+            if material is None or not material.use_nodes or SHARED_KEY in material \
+                    or OWN_KEY in material:
+                continue
+            nodes = material.node_tree.nodes
+            primary = nodes.get("BOZ Primary")
+            if primary is None or primary.type != "TEX_IMAGE" or primary.image is None:
+                continue    # not a project material (game, sky, colour)
+            lightmap, mode = lightmap_of(material)
+            colours = any(node.type == "VERTEX_COLOR" for node in nodes)
+            key = "\t".join((primary.image.name, lightmap.name if lightmap else "",
+                              str(int(mode)), str(bool(colours))))
+            shared = _SHARED.get(key)
+            if shared is None or shared.name not in bpy.data.materials:
+                shared = next((m for m in bpy.data.materials if m.get(SHARED_KEY) == key), None)
+            if shared is None:
+                material[SHARED_KEY] = key
+                _SHARED[key] = material
+                continue
+            _SHARED[key] = shared
+            data.materials[index] = shared
+            merged += 1
+    for material in [m for m in bpy.data.materials if m.users == 0 and not m.use_fake_user]:
+        bpy.data.materials.remove(material)
+    for material in bpy.data.materials:
+        show_see_through(material)
+    return merged
+
+
+def own_material(obj, index: int):
+    """The material in *obj*'s slot *index*, copied first when other meshes use it too."""
+    material = obj.material_slots[index].material
+    if material is None or material.users <= 1:
+        return material
+    copy = material.copy()
+    if SHARED_KEY in copy:
+        del copy[SHARED_KEY]
+    copy[OWN_KEY] = True     # share_materials leaves it alone from now on
+    obj.material_slots[index].material = copy
+    return copy
+
+
+def _multiply(nodes, links, a, b):
+    mix = nodes.new("ShaderNodeMix")
+    mix.data_type = "RGBA"
+    mix.blend_type = "MULTIPLY"
+    mix.inputs["Factor"].default_value = 1.0
+    links.new(a, mix.inputs["A"])
+    if isinstance(b, tuple):
+        mix.inputs["B"].default_value = b
+    else:
+        links.new(b, mix.inputs["B"])
+    return mix.outputs["Result"]
+
+
+def lightmap_of(material):
+    """(lightmap image, mode) of a material, or (None, 0)."""
+    if material is None or not material.use_nodes:
+        return None, 0
+    node = material.node_tree.nodes.get(LIGHTMAP_NODE)
+    if node is None or node.type != "TEX_IMAGE" or node.image is None:
+        return None, 0
+    return node.image, int(material.get("boz_lightmap_mode", 0))
 
 
 def image_of(material):
@@ -154,21 +368,37 @@ def image_of(material):
                  and node.name != "BOZ Lightmap"), None)
 
 
+_TEXTURES: dict = {}   # image pointer -> texture, during one save only (texture_cache)
+_CACHING = {"on": False}
+
+
+def texture_cache(on: bool) -> None:
+    """Read each image once while a save runs (meshes share images); off again after it."""
+    _TEXTURES.clear()
+    _CACHING["on"] = on
+
+
 def texture_of_image(image) -> "world.Texture":
+    """The world texture of an image."""
+    if not _CACHING["on"]:
+        return _texture_of_image(image)
+    key = image.as_pointer()
+    if key not in _TEXTURES:
+        _TEXTURES[key] = _texture_of_image(image)
+    return _TEXTURES[key]
+
+
+def _texture_of_image(image) -> "world.Texture":
     path = Path(bpy.path.abspath(image.filepath)) if image.filepath and not image.packed_file else None
     if path and path.is_file() and not image.is_dirty:
         return world.read_texture(path)
+    import numpy
     width, height = image.size
-    pixels = [0.0] * (width * height * 4)
+    pixels = numpy.empty(width * height * 4, dtype=numpy.float32)
     image.pixels.foreach_get(pixels)    # floats, bottom row first
-    out = bytearray()
-    for y in range(height - 1, -1, -1):
-        row = pixels[y * width * 4:(y + 1) * width * 4]
-        for x in range(width):
-            r, g, b, a = row[x * 4:x * 4 + 4]
-            out += bytes((int(b * 255 + 0.5), int(g * 255 + 0.5), int(r * 255 + 0.5),
-                          int(a * 255 + 0.5)))
-    return world.Texture(width, height, bytes(out))
+    rgba = (numpy.clip(pixels, 0.0, 1.0) * 255 + 0.5).astype(numpy.uint8).reshape(height, width, 4)
+    bgra = rgba[::-1][..., [2, 1, 0, 3]]    # top row first, as the world stores it
+    return world.Texture(width, height, bgra.tobytes())
 
 
 def mesh_data(mesh: "world.Mesh", source: Path, data_name: str):
@@ -180,16 +410,44 @@ def mesh_data(mesh: "world.Mesh", source: Path, data_name: str):
     data.loops.foreach_get("vertex_index", corner_vertices)
     layer.data.foreach_set("uv", [c for v in corner_vertices
                                   for c in blender_scene.uv_to_blender(mesh.uvs[v])])
+    if mesh.uvs2:
+        second = data.uv_layers.new(name=LIGHTMAP_UVS)
+        second.data.foreach_set("uv", [c for v in corner_vertices
+                                       for c in blender_scene.uv_to_blender(mesh.uvs2[v])])
+        data.uv_layers.active_index = 0
+    if mesh.colours:
+        attribute = data.color_attributes.new(COLOUR_ATTRIBUTE, "BYTE_COLOR", "POINT")
+        attribute.data.foreach_set("color", [channel / 255.0 for colour in mesh.colours
+                                             for channel in colour])
     files = world.texture_files(mesh.name, len(mesh.textures))
+    images = []
     for index, (texture, relative) in enumerate(zip(mesh.textures, files)):
         if texture.sky:                       # a sky slot: the Sky panel's material
             from . import sky_tab
             data.materials.append(sky_tab.sky_material(texture.sky))
+            images.append(None)
             continue
         image = image_from_texture(Path(relative).stem, texture, source / relative)
-        data.materials.append(material_for(f"{mesh.name}_{index}" if index else mesh.name, image))
-    if mesh.face_textures:
-        data.polygons.foreach_set("material_index", mesh.face_textures)
+        images.append(image)
+        data.materials.append(shared_material(f"{mesh.name}_{index}" if index else mesh.name, image,
+                                              colours=bool(mesh.colours)))
+    faces = list(mesh.faces())
+    if mesh.lightmaps:
+        modes = mesh.lightmap_modes or [0] * len(mesh.lightmaps)
+        lightmaps = [image_from_texture(f"{mesh.name}_lm{i}", texture, None)
+                     for i, texture in enumerate(mesh.lightmaps)]
+        slots = {}
+        for face, (slot, lightmap) in enumerate(zip(faces, mesh.face_lightmaps)):
+            if lightmap < 0 or images[slot] is None:
+                continue
+            if (slot, lightmap) not in slots:
+                slots[(slot, lightmap)] = len(data.materials)
+                data.materials.append(shared_material(
+                    f"{mesh.name}_{slot}_lm{lightmap}", images[slot], lightmaps[lightmap],
+                    modes[lightmap], colours=bool(mesh.colours)))
+            faces[face] = slots[(slot, lightmap)]
+    if any(faces):
+        data.polygons.foreach_set("material_index", faces)
     data.update()
     return data
 
@@ -992,24 +1250,39 @@ def _geometry(obj, data, matrix):
     """(vertices, uvs, triangles, triangle material slots) of evaluated mesh data; positions go
     through *matrix* (world space for level meshes, identity for props)."""
     data.calc_loop_triangles()
-    uv_layer = data.uv_layers.active
+    uv_layer = next((layer for layer in data.uv_layers if layer.name != LIGHTMAP_UVS), None)
+    second = data.uv_layers.get(LIGHTMAP_UVS)
+    colour = data.color_attributes.get(COLOUR_ATTRIBUTE)
+    if colour is not None and (colour.domain not in ("POINT", "CORNER")):
+        colour = None
     vertices, uvs, triangles, slots, index = [], [], [], [], {}
+    uvs2, colours = [], []
     for triangle in data.loop_triangles:
         corners = []
         for loop_index in triangle.loops:
             loop = data.loops[loop_index]
             uv = tuple(uv_layer.data[loop_index].uv) if uv_layer else (0.0, 0.0)
-            key = (loop.vertex_index, round(uv[0], 6), round(uv[1], 6))
+            uv2 = tuple(second.data[loop_index].uv) if second else ()
+            rgba = ()
+            if colour is not None:
+                at = loop.vertex_index if colour.domain == "POINT" else loop_index
+                rgba = tuple(int(round(c * 255)) for c in colour.data[at].color)
+            key = (loop.vertex_index, round(uv[0], 6), round(uv[1], 6),
+                   tuple(round(c, 6) for c in uv2), rgba)
             if key not in index:
                 index[key] = len(vertices)
                 position = matrix @ data.vertices[loop.vertex_index].co
                 native = blender_scene.from_blender(tuple(position))
                 vertices.append(tuple(int(round(c)) for c in native))
                 uvs.append(blender_scene.uv_from_blender(uv))
+                if second:
+                    uvs2.append(blender_scene.uv_from_blender(uv2))
+                if rgba:
+                    colours.append(rgba)
             corners.append(index[key])
         triangles.append(tuple(corners))
         slots.append(triangle.material_index)
-    return vertices, uvs, triangles, slots
+    return vertices, uvs, triangles, slots, uvs2, colours
 
 
 def _textures(obj, slots: list[int], problems: list):
@@ -1041,18 +1314,45 @@ def _textures(obj, slots: list[int], problems: list):
     return textures, faces if any(faces) else []
 
 
+def _lightmaps(obj, slots: list[int], problems: list):
+    """(lightmaps, modes, per-triangle lightmap or -1) from the object's material slots."""
+    lightmaps, modes, by_key, slot_lightmap = [], [], {}, {}
+    for slot in sorted(set(slots)):
+        material = obj.material_slots[slot].material if slot < len(obj.material_slots) else None
+        image, mode = lightmap_of(material)
+        if image is None:
+            slot_lightmap[slot] = -1
+            continue
+        key = (image.name, mode)
+        if key not in by_key:
+            try:
+                lightmaps.append(texture_of_image(image))
+            except (OSError, ValueError) as exc:
+                problems.append((f"{obj.name}: lightmap: {exc}", obj.name))
+                return [], [], []
+            by_key[key] = len(lightmaps) - 1
+            modes.append(mode)
+        slot_lightmap[slot] = by_key[key]
+    if not lightmaps:
+        return [], [], []
+    return lightmaps, modes, [slot_lightmap[slot] for slot in slots]
+
+
 def _mesh_of(obj, depsgraph, matrix, name: str, problems: list):
     evaluated = obj.evaluated_get(depsgraph)
     data = evaluated.to_mesh()
     try:
-        vertices, uvs, triangles, slots = _geometry(obj, data, matrix)
+        vertices, uvs, triangles, slots, uvs2, colours = _geometry(obj, data, matrix)
     finally:
         evaluated.to_mesh_clear()
     textures, faces = _textures(obj, slots, problems)
     if textures is None:
         return None
+    lightmaps, modes, face_lightmaps = _lightmaps(obj, slots, problems)
     return world.Mesh(name, vertices, uvs, triangles, textures, obj.boz.collision,
-                      obj.boz.double_sided, faces, obj.boz.shape)
+                      obj.boz.double_sided, faces, obj.boz.shape, colours=colours,
+                      uvs2=uvs2 if lightmaps else [], lightmaps=lightmaps,
+                      face_lightmaps=face_lightmaps, lightmap_modes=modes)
 
 
 def _settings_of(obj) -> dict:

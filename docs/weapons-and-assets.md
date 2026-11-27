@@ -309,7 +309,7 @@ Log). It:
    (a magazine with its own `tag_clip`, as ripped attachments come) is snapped so that bone lines
    up with the model's, the way the game attaches parts, wherever it sits in the file.
 2. Works out the size: the **Source unit** (centimetres, metres, inches, millimetres) is guessed
-   from the model's length (a weapon 30 to 200 cm, a prop 10 to 600 cm) unless you set it.
+   from the model's length (a weapon 30 to 200 cm, a prop 10 to 1500 cm) unless you set it.
 3. Reduces every mesh to its share of the triangle budget (bigger meshes get more; small parts
    such as eyes keep at least a few dozen triangles). Each mesh is welded first, so it reduces as
    one surface without cracks; afterwards every triangle reads its texture coordinates back from

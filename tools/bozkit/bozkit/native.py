@@ -614,7 +614,7 @@ def encode_model(model: Model, source: bytes | None = None) -> bytes:
 
 def build_model(vertices, uvs, triangles, materials: Sequence[int],
                 face_materials: Sequence[int] | None = None, flags: int = 0x20000,
-                scale: float = 1.0) -> bytes:
+                scale: float = 1.0, uvs2=None, colours=None) -> bytes:
     """A complete ``CIwModel`` body from scratch (``CIwModel::Serialise`` layout)::
 
         u32 flags, u16 render vertex count, u16 position count,
@@ -627,6 +627,9 @@ def build_model(vertices, uvs, triangles, materials: Sequence[int],
     per material. Every vertex is its own position (no shared-position remap). Positions are
     signed 16-bit model units (centimetres); UVs follow GL (v = 0 is the texture's first row).
     *scale*: the largest scale the model is placed at (its bounding sphere covers that).
+    *uvs2*: a second UV set (``CIwModelBlockGLUVs2``, texture stage 1: baked lightmaps).
+    *colours*: RGBA per vertex (``CIwModelBlockCols``: a grayscale flag byte, then the colours,
+    one byte each when every colour is opaque grey, else as four planes R, G, B, A).
     """
     count = len(vertices)
     if not 0 < count <= MAX_MODEL_VERTICES or len(uvs) != count:
@@ -665,6 +668,21 @@ def build_model(vertices, uvs, triangles, materials: Sequence[int],
         raise ValueError('model UVs must stay within -8..8 (1/4096 fixed point)')
     blocks.append(block(_UVS, count, 0, b''.join(struct.pack('<hh', *uv) for uv in raw_uvs),
                         count * 4))
+    if uvs2:
+        if len(uvs2) != count:
+            raise ValueError('a second UV set needs one UV per vertex')
+        raw = [(round(u * 4096), round(v * 4096)) for u, v in uvs2]
+        if any(not -32768 <= c <= 32767 for uv in raw for c in uv):
+            raise ValueError('model UVs must stay within -8..8 (1/4096 fixed point)')
+        blocks.append(block(_UVS2, count, 0, b''.join(struct.pack('<hh', *uv) for uv in raw),
+                            count * 4))
+    if colours:
+        if len(colours) != count:
+            raise ValueError('vertex colours need one colour per vertex')
+        grey = all(c[0] == c[1] == c[2] and c[3] == 255 for c in colours)
+        data = bytes([1]) + bytes(c[0] for c in colours) if grey else \
+            bytes([0]) + b''.join(bytes(c[axis] for c in colours) for axis in range(4))
+        blocks.append(block(_COLS, count, 0, data, count * 4))
     for material in range(len(materials)):
         indices = [i for t, m in zip(triangles, face_materials) if m == material for i in t]
         if not indices:

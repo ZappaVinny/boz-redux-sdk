@@ -71,6 +71,8 @@ class Budget(unittest.TestCase):
         self.assertEqual(assets.guess_unit(115.0, 'weapon'), 'cm')
         self.assertEqual(assets.guess_unit(0.9, 'weapon'), 'm')
         self.assertEqual(assets.guess_unit(20.0, 'weapon'), 'inch')
+        self.assertEqual(assets.guess_unit(855.0, 'prop'), 'cm')     # a bridge, a long door
+        self.assertEqual(assets.guess_unit(2.5, 'prop'), 'm')
 
     def test_texture_sides(self):
         self.assertEqual(assets.texture_side(2048, 512), 512)

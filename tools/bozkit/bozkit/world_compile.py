@@ -13,7 +13,7 @@ from .hashing import iw_hash
 from .world import (BLOCK_MARGIN, CHALK_FIELD, COLLISION_PARTS, HIT_SOURCE, INGAME, Instance,
                     Layout, Mesh, Model, PLAYER_RADIUS, Placement, Prefab, TRIGGER_SIZE, TRIGGER_SOURCE, Texture, UNIT,
                     USE_SOURCE, Volume, WEAPON_FIELD, World, WorldError, describe, lower, object_names,
-                    script_of, validate, validate_layout, walk, world_references, LURE_SOURCE)
+                    script_of, texture_key, validate, validate_layout, walk, world_references, LURE_SOURCE)
 
 def _moveable_poi(spec) -> bool:
     """Lets the entity's point of interest (its use prompt) follow it when a script moves it:
@@ -531,6 +531,9 @@ class _Level:
         self.kept: list[group.Resource] = []
         self.skies: dict[str, bytes] = {}    # sky name -> cube texture body (bozkit.sky)
         self.sky_added: set[int] = set()
+        self.texture_cache: dict = {}   # (width, height, sha1 of pixels) -> texture hash
+        self.see_through: set = set()     # texture hashes with transparent texels
+        self.material_cache: dict = {}  # (texture, lightmap, mode) -> material hash
         self.own: set[int] = set()       # resources whose collision comes from collide()
         self.added: list[group.Resource] = []
         self.solid: list[tuple[float, float, float]] = []
@@ -1068,24 +1071,70 @@ class _Level:
         from . import native
 
         materials = []
+        texture_hashes = []
         for index, texture in enumerate(mesh.textures):
             if texture.sky:
                 materials.append(self.sky_material(texture.sky))
+                texture_hashes.append(None)
                 continue
             suffix = '' if index == 0 else str(index)
             texture_name, material_name = f'{model_name}_tex{suffix}', f'{model_name}_mat{suffix}'
-            self.add(levels.TEXTURE, iw_hash(texture_name), native.build_texture(
-                texture.width, texture.height, texture.bgra, self.texture_template))
-            template = self.material_template
-            material = native.Material(False, 0, template.unknown,
-                                       [(255, 255, 255, 255)] * 3 + [(0, 0, 0, 10)],
-                                       [iw_hash(texture_name), 0, 0, 0], template.trailer)
-            self.add(levels.MATERIAL, iw_hash(material_name), native.encode_material(material))
-            materials.append(iw_hash(material_name))
+            texture_hash = self.texture(texture, texture_name)
+            texture_hashes.append(texture_hash)
+            materials.append(self.plain_material(material_name, texture_hash))
         triangles, faces = mesh.model_triangles()
+        if mesh.lightmaps:
+            # A material for each texture and lightmap pair the triangles use.
+            modes = mesh.lightmap_modes or [0] * len(mesh.lightmaps)
+            lit = {}
+            for slot, lightmap in zip(faces, mesh.lightmap_faces()):
+                if lightmap < 0 or texture_hashes[slot] is None or (slot, lightmap) in lit:
+                    continue
+                lit[(slot, lightmap)] = len(materials)
+                suffix = f'{slot}_{lightmap}'
+                lightmap_hash = self.texture(mesh.lightmaps[lightmap], f'{model_name}_lm{lightmap}')
+                materials.append(self.plain_material(
+                    f'{model_name}_lit{suffix}', texture_hashes[slot], lightmap_hash,
+                    modes[lightmap]))
+            faces = [lit.get((slot, lightmap), slot)
+                     for slot, lightmap in zip(faces, mesh.lightmap_faces())]
         self.add(levels.MODEL, iw_hash(model_name),
                  native.build_model(mesh.vertices, mesh.uvs, triangles, materials, faces,
-                                    scale=scale))
+                                    scale=scale, uvs2=mesh.uvs2 or None,
+                                    colours=mesh.colours or None))
+
+    def texture(self, texture: Texture, name: str) -> int:
+        """The texture's resource hash: added as *name*, or the one already added with the
+        same pixels."""
+        from . import native
+        key = texture_key(texture)
+        if key not in self.texture_cache:
+            self.add(levels.TEXTURE, iw_hash(name), native.build_texture(
+                texture.width, texture.height, texture.bgra, self.texture_template))
+            self.texture_cache[key] = iw_hash(name)
+            if min(texture.bgra[3::4], default=255) < 128:   # clearly see-through texels
+                self.see_through.add(iw_hash(name))
+        return self.texture_cache[key]
+
+    def plain_material(self, name: str, texture_hash: int, lightmap_hash: int = 0,
+                       mode: int = 0) -> int:
+        """A material drawing *texture_hash*, with a lightmap on texture stage 1 combined by
+        *mode* (flags bits 19-21) when given; alpha blended (flags bits 16-18: 4) when the
+        texture has transparent texels, else opaque. Meshes drawing the same share one."""
+        from . import native
+        key = (texture_hash, lightmap_hash, mode if lightmap_hash else 0)
+        if key in self.material_cache:
+            return self.material_cache[key]
+        template = self.material_template
+        flags = (mode & 7) << 19 if lightmap_hash else 0
+        if texture_hash in self.see_through:
+            flags |= ALPHA_BLEND << 16
+        material = native.Material(False, flags, template.unknown,
+                                   [(255, 255, 255, 255)] * 3 + [(0, 0, 0, 10)],
+                                   [texture_hash, lightmap_hash, 0, 0], template.trailer)
+        self.add(levels.MATERIAL, iw_hash(name), native.encode_material(material))
+        self.material_cache[key] = iw_hash(name)
+        return iw_hash(name)
 
     def sky_material(self, name: str) -> int:
         """The sky material for the sky *name* (bozkit.sky: Kino's sky material showing the sky's
@@ -1635,6 +1684,30 @@ class _Level:
         return links
 
 
+SEED_LINKS = ('destination', 'stop_over')   # bozkit.links: where teleporters send players
+
+
+def is_spawn(piece: str, source: str) -> bool:
+    """Whether a placed piece is where players or zombies start (the editor asks the same)."""
+    return piece == 'player_spawn' or piece.startswith(('zombie_', 'dog_', 'monkey_')) or \
+        source.startswith('spawn_player_')
+
+
+def nav_seeds(layout) -> list[tuple]:
+    """Where players and zombies start or arrive (metres): spawns and teleporter destinations.
+    The navmesh keeps the floor connected to them (navbuild.Builder.body)."""
+    out = [tuple(c / 100 for c in entity.position) for entity in layout.entities
+           if is_spawn(entity.piece or '', str(entity.source))]
+    from . import links
+    wanted = {name.lower() for entity in layout.entities if entity.links
+              for kind, names in links.clean(entity.links).items() if kind in SEED_LINKS
+              for name in names}
+    out += [tuple(c / 100 for c in entity.position) for entity in layout.entities
+            if str(entity.source).lower() in wanted]
+    return out
+
+
+ALPHA_BLEND = 4   # CIwMaterial blend mode (flags bits 16-18): blended by the texture's alpha
 SPAWN_TO_BARRICADE = 600.0   # centimetres from a window zombie spawn to its barricade, at most
 
 
@@ -1789,7 +1862,7 @@ def _compile_layout(pack, name: str, world: Layout,
                 template, [(x / 100, y / 100, z / 100) for x, y, z in level.solid],
                 level.triangles(NAV), blocking=level.nav_blocking(),
                 doors=level.door_footprints(level.kept), links=level.window_links())
-            return files.navmesh.body(world.paint)
+            return files.navmesh.body(world.paint, seeds=nav_seeds(world) or None)
         except navbuild.OutdatedHelper as exc:
             raise WorldError(str(exc)) from None
 

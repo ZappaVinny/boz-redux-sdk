@@ -361,7 +361,7 @@ def load_stats(source: Path, name: str) -> dict:
         return {}
 
 
-EXPECTED_LENGTH = {'weapon': (30.0, 200.0), 'prop': (10.0, 600.0)}   # centimetres
+EXPECTED_LENGTH = {'weapon': (30.0, 200.0), 'prop': (10.0, 1500.0)}   # centimetres
 
 
 def guess_unit(length: float, kind: str) -> str:

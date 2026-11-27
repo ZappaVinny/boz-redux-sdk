@@ -1,6 +1,7 @@
 """The Walkable view while painting: the tiles a stroke touches are rebuilt by themselves (with the
-same builder as the whole map, from the geometry of the last Refresh), and floor nobody can get to
-from the player spawns is told apart."""
+same builder as the whole map, from the geometry of the last Refresh). Floor the game does not
+get (not connected to a spawn, a teleporter destination or painted floor) is tinted, so one can
+see it and paint a way to it."""
 from __future__ import annotations
 
 import queue
@@ -8,11 +9,11 @@ import threading
 
 import bpy
 
-from ._bozkit import blender_scene, navigation, navreach
+from ._bozkit import blender_scene, navbuild, navigation, navreach, world_compile
 from . import convert, link
 
 POLL = 0.03            # seconds between looks for finished tiles
-SPAWN_REACH = 1.0      # metres from a spawn to the floor it stands on
+SPAWN_REACH = navbuild.SPAWN_REACH   # metres from a spawn to the floor it stands on
 UNREACHABLE = blender_scene.NAV_SLOTS.index("unreachable")
 
 live = None            # the Live of the map's last Refresh (new maps), or None
@@ -30,14 +31,15 @@ def from_blender(location):
 
 
 def spawns(scene, player: bool) -> list[tuple]:
-    """(object, position in metres) of the player or zombie spawns."""
+    """(object, position in metres) of the player spawns, or of the zombie (dog, monkey) ones."""
     out = []
     for obj in scene.objects:
         if obj.boz.role != "prefab" or convert.is_helper(obj):
             continue
-        piece = str(obj.get("boz_piece", ""))
-        is_player = obj.boz.source.startswith("spawn_player_") or piece == "player_spawn"
-        if is_player if player else piece.startswith("zombie_"):
+        piece, source = str(obj.get("boz_piece", "")), obj.boz.source
+        is_player = source.startswith("spawn_player_") or piece == "player_spawn"
+        # The compiler's own rule (world_compile.is_spawn): zombies, dogs and monkeys too.
+        if is_player if player else world_compile.is_spawn(piece, source) and not is_player:
             out.append((obj, from_blender(convert.world_matrix(obj).translation)))
     return out
 
@@ -46,7 +48,7 @@ class Live:
     def __init__(self, builder):
         self.builder = builder
         self.tiles = {}            # (x, y) -> decoded tile
-        for tile in builder.mesh.tiles:
+        for tile in getattr(builder, "all_tiles", None) or builder.mesh.tiles:
             decoded = navigation.decode_tile(tile.data)
             self.tiles[(decoded.x, decoded.y)] = decoded
         self.stale = False         # geometry changed since
@@ -76,7 +78,7 @@ class Live:
             for key in wanted:
                 tiles.pop(key, None)
             tiles.update({key: navigation.decode_tile(data) for key, data in built.items()})
-            return tiles, *reach(tiles, starts)
+            return tiles, *reach(tiles, starts, self.builder.settings.agent_max_climb)
         except (ValueError, OSError) as exc:
             return str(exc)
 
@@ -85,8 +87,7 @@ class Live:
 
     def _take(self, paint):
         wanted, self.dirty = self.dirty, set()
-        starts = [position for _obj, position in spawns(link.map_scene(), True)]
-        return wanted, paint.part(self.builder.columns(wanted, paint)), starts
+        return wanted, paint.part(self.builder.columns(wanted, paint)), starts_of(self.builder, paint)
 
     def update(self, paint) -> None:
         """Rebuild what painting touched, in the background."""
@@ -122,10 +123,17 @@ class Live:
             self.update(paint)
 
 
-def reach(tiles, starts):
-    """(islands, the ones a player spawn stands on) of decoded tiles."""
-    islands = navreach.Islands(list(tiles.values()))
-    found = {islands.at(p, SPAWN_REACH, SPAWN_REACH) for p in starts} - {None}
+def starts_of(builder, paint) -> list[tuple]:
+    """What the compiler kept floor around (navbuild.Builder.body): its seeds from the last
+    Refresh and the paint as it is now. None when it kept everything."""
+    seeds = list(getattr(builder, "seeds", None) or [])
+    return seeds + navbuild.paint_seeds(paint) if seeds else []
+
+
+def reach(tiles, starts, climb=None):
+    """(islands, the ones a seed stands on) of decoded tiles, connected as the compiler sees it."""
+    islands = navreach.Islands(list(tiles.values()), climb)
+    found = {islands.at(p, navbuild.SPAWN_REACH, navbuild.SPAWN_REACH) for p in starts} - {None}
     return islands, found
 
 
@@ -137,8 +145,9 @@ def start(builder) -> None:
     if builder is None:
         return
     live = Live(builder)
-    live.islands, live.reachable = reach(
-        live.tiles, [position for _obj, position in spawns(link.map_scene(), True)])
+    from . import walk_tab
+    live.islands, live.reachable = reach(live.tiles, starts_of(builder, walk_tab.painting()),
+                                         builder.settings.agent_max_climb)
     show(live)
     if not bpy.app.background and not bpy.app.timers.is_registered(_tick):
         bpy.app.timers.register(_tick, first_interval=POLL)

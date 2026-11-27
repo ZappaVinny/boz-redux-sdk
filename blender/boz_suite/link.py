@@ -299,15 +299,28 @@ def game_problems() -> list:
     return out
 
 
-def write_source(scene) -> list:
-    """Write the scene into the project's source folder; returns the problems found."""
+_pending: dict = {}   # a save in progress: what before_save read, for on_save (write_source)
+
+
+def write_source(scene, pending: dict | None = None) -> list:
+    """Write the scene into the project's source folder; returns the problems found.
+    *pending*: what before_save read of the scene (the same save), else it is read now."""
     project = current_project()
     if project is None or project.kind != "map":
         return []
-    problems = []
-    result = scene_to_world(scene, problems)
-    # map.blend is the working file and source/ is derived from it, so it is always rewritten.
-    world.save(result, project.root / "source")
+    if not pending:
+        convert.texture_cache(True)   # before_save turned it on for a pending save
+    try:
+        if pending:
+            result, problems, moved = pending["result"], pending["problems"], pending["moved"]
+        else:
+            problems, moved = [], []
+            result = scene_to_world(scene, problems)
+        # map.blend is the working file and source/ is derived from it, so it is always rewritten.
+        written = world.save(result, project.root / "source")
+        convert.relink_images(project.root / "source", written, moved)   # files renamed or removed
+    finally:
+        convert.texture_cache(False)
     if result.removed:
         convert.tidy_removed(scene, result.removed)
     from . import prefab_links
@@ -321,6 +334,14 @@ def write_source(scene) -> list:
 
 
 @persistent
+def unlit_view(scene) -> None:
+    """The game draws maps unlit (textures, baked lighting): no viewport shadows, which only cost
+    time (Blender's shadow buffer fills up on a big map)."""
+    eevee = getattr(scene, "eevee", None)
+    if eevee is not None and hasattr(eevee, "use_shadows"):
+        eevee.use_shadows = False
+
+
 def on_load(_dummy):
     for workspace in bpy.data.workspaces:
         for screen in workspace.screens:
@@ -329,6 +350,7 @@ def on_load(_dummy):
     if project is None or project.kind != "map":
         return
     scene = map_scene()
+    unlit_view(scene)
     if hasattr(scene, "boz_links_selected_only") and "boz_links_shown" not in scene:
         scene.boz_links_selected_only = False   # Links shows every link until narrowed
         scene["boz_links_shown"] = True
@@ -336,6 +358,9 @@ def on_load(_dummy):
         scene = map_scene()
         view = scene.view_settings
         view.view_transform, view.look = "Standard", "None"   # the game's colours
+        merged = convert.share_materials()   # one viewport shader per look, not per mesh
+        if merged:
+            append_log(f"sdk   {merged} materials merged into shared ones (faster to draw)")
         convert.unwrap_single_prefabs(scene)
         convert.tidy_collections(scene)
         convert.use_angles(scene)
@@ -401,11 +426,39 @@ def on_depsgraph(scene, _depsgraph=None):
 
 
 @persistent
-def on_save(_dummy):
+def before_save(_dummy):
+    """Before map.blend is written: read the scene once and point its images at the files this
+    save puts their pixels in, so map.blend keeps the right paths (on_save writes source/ after
+    map.blend, renaming and removing texture files)."""
+    _pending.clear()
+    project = current_project()
+    if project is None or project.kind != "map":
+        return
     from . import objects
     objects.save_scripts()                 # scripts edited in the Scripts tab go to their files
-    objects.sync_all(map_scene())   # script properties follow edits to the scripts
-    problems = write_source(map_scene())
+    scene = map_scene()
+    objects.sync_all(scene)   # script properties follow edits to the scripts
+    convert.texture_cache(True)
+    try:
+        problems = []
+        result = scene_to_world(scene, problems)
+        moved = convert.point_images(project.root / "source", world.texture_plan(result.meshes))
+        _pending.update(result=result, problems=problems, moved=moved)
+    except Exception:
+        convert.texture_cache(False)   # on_save reads the scene again
+        _pending.clear()
+        raise
+
+
+@persistent
+def on_save(_dummy):
+    pending = dict(_pending)
+    _pending.clear()
+    if not pending:   # before_save did not run (or failed): do it all now
+        from . import objects
+        objects.save_scripts()
+        objects.sync_all(map_scene())
+    problems = write_source(map_scene(), pending)
     if problems:
         append_log([f"check {message}" for message, _ in problems])
 
@@ -445,22 +498,64 @@ class BOZ_OT_build_and_run(Operator):
         if settings.starting_points != 500:
             start_vars["StartingScore"] = str(settings.starting_points)
         client = os.environ.get("BOZ_CLIENT") or sdkhome.Settings.load().client
-        try:
-            message = sdkhome.run_in_game(project, client, start_vars)
-        except (OSError, ValueError, sdk_project.ProjectError) as exc:
-            append_log(f"build {exc}")
-            self.report({"ERROR"}, str(exc))
+        if _build_state.get("thread") is not None:
+            self.report({"WARNING"}, "Still building: the game starts when the build is done")
             return {"CANCELLED"}
-        _log_state["size"] = 0  # the game rewrites boz-log.txt
-        append_log(f"build {message}")
-        warnings = sdkhome.build_warnings(client, project.mod.id)
-        map_scene()["boz_build_warnings"] = [f"{w}\t" for w in warnings]
-        if warnings:
-            append_log([f"warning {w}" for w in warnings])
-            self.report({"WARNING"}, f"{message}; {len(warnings)} warnings (see Problems)")
-        else:
-            self.report({"INFO"}, message)
+        # Compiling, installing and starting the game take a while: they run beside the editor
+        # (no Blender data is touched), so the window keeps answering; a timer reports back.
+        import threading
+
+        def work():
+            try:
+                _build_state["result"] = ("done", sdkhome.run_in_game(project, client, start_vars))
+            except (OSError, ValueError, sdk_project.ProjectError) as exc:
+                _build_state["result"] = ("error", str(exc))
+            except Exception as exc:  # noqa: BLE001 - a bug: keep its traceback for the log
+                import traceback
+                print(traceback.format_exc())
+                _build_state["result"] = ("error", f"{type(exc).__name__}: {exc} (details in the console)")
+
+        _build_state.update(result=None, client=client, mod=project.mod.id,
+                            thread=threading.Thread(target=work, daemon=True))
+        _build_state["thread"].start()
+        append_log("build building the map (the game starts when it is done)")
+        bpy.app.timers.register(_build_finished, first_interval=0.5)
+        self.report({"INFO"}, "Building… the game starts when the build is done")
         return {"FINISHED"}
+
+
+_build_state: dict = {"thread": None, "result": None}
+
+
+def _build_finished():
+    """Timer: report a Build & Run that finished (None: stop polling)."""
+    thread = _build_state.get("thread")
+    if thread is not None and thread.is_alive():
+        return 0.5
+    _build_state["thread"] = None
+    kind, message = _build_state.get("result") or ("error", "the build stopped")
+    if kind == "error":
+        append_log(f"build {message}")
+        _tell(f"Build & Run failed: {message}", "ERROR")
+        return None
+    _log_state["size"] = 0  # the game rewrites boz-log.txt
+    append_log(f"build {message}")
+    warnings = sdkhome.build_warnings(_build_state["client"], _build_state["mod"])
+    map_scene()["boz_build_warnings"] = [f"{w}\t" for w in warnings]
+    if warnings:
+        append_log([f"warning {w}" for w in warnings])
+    return None
+
+
+def _tell(message: str, icon: str = "INFO") -> None:
+    """A message box from a timer (no operator to report through)."""
+    if bpy.app.background:
+        return
+    try:
+        bpy.context.window_manager.popup_menu(
+            lambda menu, _context: menu.layout.label(text=message), title="BOZ Redux", icon=icon)
+    except (AttributeError, RuntimeError):
+        pass
 
 
 class BOZ_OT_build_settings(Operator):
@@ -674,7 +769,7 @@ class BOZ_OT_texture_file(Operator):
             self.report({"ERROR"}, "This slot has no material")
             return {"CANCELLED"}
         if len(paths) == 1:
-            _set_texture(obj.material_slots[self.slot].material, bpy.data.images.load(str(paths[0]), check_existing=True))
+            _set_texture(convert.own_material(obj, self.slot), bpy.data.images.load(str(paths[0]), check_existing=True))
             return {"FINISHED"}
         free = [i for i in slots if obj.material_slots[i].material is not None]
         placed, left = 0, []
@@ -686,14 +781,14 @@ class BOZ_OT_texture_file(Operator):
                 left.append(path)
                 continue
             free.remove(match)
-            _set_texture(obj.material_slots[match].material, bpy.data.images.load(str(path), check_existing=True))
+            _set_texture(convert.own_material(obj, match), bpy.data.images.load(str(path), check_existing=True))
             placed += 1
         for path in left:
             later = [i for i in free if i >= self.slot]
             if not later:
                 break
             free.remove(later[0])
-            _set_texture(obj.material_slots[later[0]].material, bpy.data.images.load(str(path), check_existing=True))
+            _set_texture(convert.own_material(obj, later[0]), bpy.data.images.load(str(path), check_existing=True))
             placed += 1
         skipped = len(paths) - placed
         self.report({"WARNING" if skipped else "INFO"},
@@ -865,6 +960,31 @@ class BOZ_PT_textures(Panel):
             buttons.operator(BOZ_OT_texture_game.bl_idname, text="From game…",
                              icon="TEXTURE").slot = index
             buttons.operator(BOZ_OT_texture_remove.bl_idname, text="", icon="X").slot = index
+            shared = slot.material.users if slot.material is not None and \
+                convert.SHARED_KEY in slot.material else 0
+            if shared > 1:
+                row = column.row(align=True)
+                row.label(text=f"Shared by {shared} meshes", icon="LINKED")
+                own = row.operator(BOZ_OT_material_own.bl_idname, text="Make own")
+                own.slot = index
+
+
+class BOZ_OT_material_own(Operator):
+    bl_idname = "boz.material_own"
+    bl_label = "Make own"
+    bl_description = ("Meshes with the same texture share one material, so a change to it shows "
+                      "on all of them: give this mesh a copy of its own to change by itself")
+    bl_options = {"REGISTER", "UNDO"}
+
+    slot: IntProperty()
+
+    def execute(self, context):
+        obj = context.object
+        if obj is None or self.slot >= len(obj.material_slots):
+            return {"CANCELLED"}
+        convert.own_material(obj, self.slot)
+        self.report({"INFO"}, "This mesh has its own material now")
+        return {"FINISHED"}
 
 
 class BOZ_OT_show_game_models(Operator):
@@ -976,7 +1096,7 @@ class BOZ_PT_project(Panel):
 CLASSES = [BOZ_ObjectSettings, BOZ_SceneSettings, BOZ_OT_build_and_run, BOZ_OT_build_settings,
            BOZ_OT_select_problem, BOZ_OT_check, BOZ_OT_make_editable, BOZ_OT_game_model,
            BOZ_OT_texture_file, BOZ_OT_texture_game, BOZ_OT_choose_weapon, BOZ_OT_chalk,
-           BOZ_OT_chalk_image, BOZ_PT_textures,
+           BOZ_OT_chalk_image, BOZ_OT_material_own, BOZ_PT_textures,
            BOZ_OT_show_game_models,
            BOZ_OT_clear_log, BOZ_OT_open_project_folder,
            BOZ_OT_back_to_launcher, BOZ_OT_reset_base, BOZ_OT_texture_remove, BOZ_PT_problems, BOZ_PT_project]
@@ -989,6 +1109,7 @@ def register():
     bpy.types.Scene.boz = PointerProperty(type=BOZ_SceneSettings)
     bpy.app.handlers.load_post.append(on_load)
     bpy.app.handlers.load_factory_startup_post.append(on_load)
+    bpy.app.handlers.save_pre.append(before_save)
     bpy.app.handlers.save_post.append(on_save)
     bpy.app.handlers.depsgraph_update_post.append(on_depsgraph)
     if not bpy.app.background:
@@ -1002,6 +1123,7 @@ def unregister():
             bpy.app.timers.unregister(timer)
     for handlers, function in ((bpy.app.handlers.load_post, on_load),
                                (bpy.app.handlers.load_factory_startup_post, on_load),
+                               (bpy.app.handlers.save_pre, before_save),
                                (bpy.app.handlers.save_post, on_save),
                                (bpy.app.handlers.depsgraph_update_post, on_depsgraph)):
         if function in handlers:

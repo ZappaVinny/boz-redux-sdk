@@ -289,6 +289,77 @@ def build_and_compile(label):
     return saved, ""
 
 
+def material_own_checks(label):
+    """Meshes with the same texture share a material; Make own gives one its own copy, which
+    stays its own when the map opens again (share_materials)."""
+    scene = link.map_scene()
+    obj = next((o for o in scene.objects if o.type == "MESH" and o.material_slots
+                and o.material_slots[0].material is not None
+                and convert.SHARED_KEY in o.material_slots[0].material), None)
+    if obj is None:
+        print(f"BOZ_SUITE_INFO {label}: no shared material to check Make own")
+        return
+    shared = obj.material_slots[0].material
+    twin = obj.copy()
+    twin.data = obj.data.copy()
+    scene.collection.objects.link(twin)
+    check(twin.material_slots[0].material == shared and shared.users > 1,
+          f"{label}: the copy shares the material ({shared.users} users)")
+    select_only(twin, active=twin)
+    bpy.ops.boz.material_own(slot=0)
+    own = twin.material_slots[0].material
+    check(own != shared and obj.material_slots[0].material == shared,
+          f"{label}: Make own gives only that mesh a copy")
+    convert.share_materials()
+    check(twin.material_slots[0].material == own, f"{label}: an own material is not merged back")
+    data = twin.data
+    bpy.data.objects.remove(twin)
+    bpy.data.meshes.remove(data)
+    bpy.data.materials.remove(own)
+
+
+def texture_relink_checks(label):
+    """Saving names texture files after meshes and removes old ones: an image follows its
+    file through a rename, nothing is packed into map.blend, and the pixels survive a reopen."""
+    source = (project / "source" / "textures").resolve()
+    scene = link.map_scene()
+    found = None
+    for obj in scene.objects:
+        if obj.type != "MESH" or obj.data is None or not obj.material_slots:
+            continue
+        image = convert.image_of(obj.material_slots[0].material)
+        if image is not None and image.filepath and \
+                Path(bpy.path.abspath(image.filepath)).resolve().parent == source:
+            found = obj, image
+            break
+    if found is None:
+        print(f"BOZ_SUITE_INFO {label}: no mesh with a texture file to check relinking")
+        return
+    obj, image = found
+    before = convert.texture_of_image(image)
+    old_name = obj.data.name
+    for name in ("Relinked_Mesh", old_name):
+        obj.data.name = name
+        bpy.ops.wm.save_as_mainfile(filepath=str(project / "map.blend"))
+        path = Path(bpy.path.abspath(image.filepath))
+        check(path.is_file(), f"{label}: the image follows its file after a save as {name} ({path})")
+        check(convert.texture_of_image(image).bgra == before.bgra, f"{label}: its pixels are kept")
+    packed = [i.name for i in bpy.data.images if i.packed_file and i.filepath
+              and Path(bpy.path.abspath(i.filepath)).resolve().parent == source]
+    check(not packed, f"{label}: no project textures packed into map.blend ({packed[:5]})")
+    image_name = image.name
+    bpy.ops.wm.open_mainfile(filepath=str(project / "map.blend"))
+    again = bpy.data.images.get(image_name)
+    detail = "missing" if again is None else (
+        f"{again.source} {again.filepath!r} {tuple(again.size)} packed={bool(again.packed_file)} "
+        f"file={Path(bpy.path.abspath(again.filepath)).is_file()}")
+    got = convert.texture_of_image(again) if again is not None else None
+    check(got is not None and got.bgra == before.bgra,
+          f"{label}: the texture reads back after reopening map.blend ({detail}; "
+          f"{got and (got.width, got.height)} vs {(before.width, before.height)}; "
+          f"names {[i.name for i in bpy.data.images][:8]})")
+
+
 def _synthetic_gun(path):
     """A high-quality test gun: a dense textured tube (colour and normal maps) skinned to an
     armature with tag_weapon and tag_clip (no magazine mesh), written to *path*."""
@@ -1705,4 +1776,6 @@ if LIBRARY:
 if LIBRARY:
     suite.prefab_library.rebuild(None)   # the tests used the real palette folder: clear it
 walk_checks("last")     # undo replaces every object: after everything else
+material_own_checks("last")
+texture_relink_checks("last")   # reopens map.blend: the very last
 print("BOZ_SUITE_OK")

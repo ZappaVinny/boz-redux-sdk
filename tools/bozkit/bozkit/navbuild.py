@@ -23,7 +23,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import navigation
+from . import navcut, navigation, navpaint, navreach
 from .schema import sdk_root
 
 _STOCK_POLY = struct.Struct('<I6H6HHBB')
@@ -517,7 +517,6 @@ class Builder:
 
     def tiles_touching(self, columns) -> set[tuple[int, int]]:
         """The tiles that painting these columns can change."""
-        from . import navpaint
 
         mesh, border, out = self.mesh, self.border, set()
         for key in columns:
@@ -530,7 +529,6 @@ class Builder:
 
     def columns(self, tiles, paint) -> set[tuple[int, int]]:
         """The painted columns that building these tiles needs."""
-        from . import navpaint
 
         mesh, border, out = self.mesh, self.border, set()
         for tx, ty in tiles:
@@ -549,7 +547,6 @@ class Builder:
         return paint.used_areas() if paint else []
 
     def request(self, tiles, paint=None) -> bytes:
-        from . import navpaint
 
         areas = self._areas(paint)
         number = {name: len(self.doors) + i for i, name in enumerate(areas, 1)}
@@ -581,20 +578,108 @@ class Builder:
             out[(x, y)] = data
         return out
 
-    def body(self, paint=None) -> bytes:
-        """The whole navmesh."""
+    def body(self, paint=None, seeds=None) -> bytes:
+        """The whole navmesh. *seeds*: points (metres) where players or zombies start or arrive
+        (spawns, teleporter destinations): only floor connected to them, or painted walkable, is
+        kept (roofs, wall tops and scenery nobody can get to are left out). None, or no seed on
+        any floor: all of it. Afterwards ``all_tiles`` holds every tile, cut or not (the
+        editor's Walkable view tints the floor that was left out), and ``seeds`` the given seeds."""
         mesh = self.mesh
-        built = self.tiles(self.grid(paint), paint)
+        everything = self.tiles(self.grid(paint), paint)
+        built = everything
+        self.seeds = list(seeds or [])
+        if self.seeds and built:
+            built = reachable(built, self.seeds + paint_seeds(paint),
+                              self.settings.agent_max_climb) or built
         if not built:
             raise ValueError('Recast found no walkable floor in the geometry')
         if len(built) > mesh.max_tiles:
             raise ValueError(f'the navmesh needs more than {mesh.max_tiles} tiles')
+        self.all_tiles = self._numbered(everything)
+        mesh.tiles = self._numbered(built)
+        return navigation.encode(mesh)
+
+    def _numbered(self, built: dict) -> list:
+        mesh = self.mesh
         tile_bits = max(1, math.ceil(math.log2(mesh.max_tiles)))
         poly_bits = max(1, math.ceil(math.log2(mesh.max_polygons)))
-        mesh.tiles = [navigation.NavTile((1 << (tile_bits + poly_bits)) | (index << poly_bits),
-                                         built[key])
-                      for index, key in enumerate(sorted(built, key=lambda t: (t[1], t[0])))]
-        return navigation.encode(mesh)
+        return [navigation.NavTile((1 << (tile_bits + poly_bits)) | (index << poly_bits), built[key])
+                for index, key in enumerate(sorted(built, key=lambda t: (t[1], t[0])))]
+
+
+SPAWN_REACH = 1.0    # metres from a spawn to the floor it stands on (as the editor's Walkable view)
+SEED_STEP = 10       # paint cells between the seeds painted floor gives (1 m)
+
+
+def paint_seeds(paint) -> list[tuple]:
+    """Points (metres) on painted floor (Walkable, Smooth floor, named areas): the modder wants
+    it, so it is kept even when no spawn connects to it. One point per 1 m square and floor."""
+    out, seen = [], set()
+    for key, height, kind, area in (paint.entries() if paint else ()):
+        if kind not in (navpaint.WALKABLE, navpaint.FLOOR) and not area:
+            continue
+        square = (key[0] // SEED_STEP, key[1] // SEED_STEP, round(height))
+        if square not in seen:
+            seen.add(square)
+            x, z = navpaint.centre(key)
+            out.append((x, height, z))
+    return out
+
+
+def keep_polygons(data: bytes, keep) -> bytes:
+    """*data* (a BOZ tile) with only the ground polygons in *keep* (indices) and every off-mesh
+    connection: edges to dropped polygons become walls, detail surfaces and the BV tree follow."""
+    tile = navigation.decode_tile(data)
+    kept = sorted(i for i in keep if tile.polys[i].kind == 0)
+    remap = {old: new for new, old in enumerate(kept)}
+    polys, meshes, detail_vertices, detail_triangles = [], [], [], []
+    for old in kept:
+        poly = tile.polys[old]
+        neighbours = [n if (not n or n & 0x8000) else (remap[n - 1] + 1 if n - 1 in remap else 0)
+                      for n in poly.neighbours]
+        polys.append(navigation.NavPoly(list(poly.vertices), neighbours, poly.flags, poly.area,
+                                        poly.kind, poly.extra))
+        base, tri_base, count, tri_count = tile.detail_meshes[old]
+        meshes.append((len(detail_vertices), len(detail_triangles), count, tri_count))
+        detail_vertices += tile.detail_vertices[base:base + count]
+        detail_triangles += tile.detail_triangles[tri_base:tri_base + tri_count]
+    ground = len(polys)
+    for poly in tile.polys:
+        if poly.kind != 0:
+            polys.append(poly)
+            if len(tile.detail_meshes) == len(tile.polys):
+                meshes.append((0, 0, 0, 0))
+    off_mesh = [(start, end, radius, extra, ground + k, flags, side, user)
+                for k, (start, end, radius, extra, _poly, flags, side, user) in enumerate(tile.off_mesh)]
+    edges = sum(len(poly.vertices) for poly in polys[:ground])
+    portals = sum(1 for poly in polys[:ground] for n in poly.neighbours if n & 0x8000)
+    out = navigation.TileData(
+        tile.x, tile.y, tile.layer, tile.walkable_height, tile.walkable_radius, tile.walkable_climb,
+        tile.bmin, tile.bmax, tile.vertices, polys, meshes, detail_vertices, detail_triangles, 0,
+        len(off_mesh), max(edges + portals * 2 + len(off_mesh) * 4, 1), off_mesh)
+    _old_nodes, quant = navigation.decode_bv_nodes(data)
+    nodes = navcut.bv_tree(out, quant) if tile.bv_node_count and ground else []
+    if nodes:
+        nodes += [((0, 0, 0), (0, 0, 0), 0)] * (ground * 2 - len(nodes))
+    return navigation.encode_tile(out, struct.unpack_from('<I', data, 20)[0], nodes, quant)
+
+
+def reachable(built: dict, seeds, climb: float) -> dict | None:
+    """The tiles of *built* ({key: data}) cut down to the floor connected to *seeds* (points in
+    metres: spawns), or None when no seed stands on floor."""
+    decoded = {key: navigation.decode_tile(data) for key, data in built.items()}
+    islands = navreach.Islands(list(decoded.values()), climb)
+    wanted = {islands.at(point, SPAWN_REACH, SPAWN_REACH) for point in seeds} - {None}
+    if not wanted:
+        return None
+    out = {}
+    for key, tile in decoded.items():
+        ground = [i for i, poly in enumerate(tile.polys) if poly.kind == 0]
+        keep = [i for i in ground if islands.of(tile.x, tile.y, i) in wanted]
+        if not keep and not tile.off_mesh:
+            continue
+        out[key] = built[key] if len(keep) == len(ground) else keep_polygons(built[key], keep)
+    return out
 
 
 def build(body: bytes, vertices_m, triangles, *, helper: Path | None = None,
