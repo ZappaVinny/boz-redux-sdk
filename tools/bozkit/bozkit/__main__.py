@@ -221,6 +221,31 @@ def cmd_new(args) -> int:
     return 0
 
 
+def cmd_import_map(args) -> int:
+    from . import library, map_import
+    try:
+        if args.list:
+            found = map_import.find_levels(map_import.open_source(args.source))
+            if not found:
+                print(f'error: no levels found in {args.source}', file=sys.stderr)
+                return 1
+            for level, folder in found.items():
+                print(f'{level}\t{folder or "."}')
+            return 0
+        if not args.directory or not args.id or not args.author:
+            print('error: give a project folder, --id and --author (or --list)', file=sys.stderr)
+            return 1
+        created, report = map_import.create_project(
+            args.source, args.directory, args.id, args.name or args.id, args.author,
+            level=args.level, game=library.open_game(args.client))
+    except map_import.ImportError_ as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        return 1
+    print('\n'.join(report.lines()))
+    print(f'project created -> {created.root}')
+    return 0
+
+
 def _load_project(args):
     try:
         return sdk_project.load_project(args.project)
@@ -655,6 +680,18 @@ def main(argv=None) -> int:
     new.add_argument('--template', default='',
                      help='script: blank, round, hotkey, settings; map: empty, debug or a map name')
     new.set_defaults(func=cmd_new)
+    imp = sub.add_parser('import-map', help='turn a level of a map pack (.dz, .apk, .zip or '
+                         'folder of groups) into a new map project')
+    imp.add_argument('source')
+    imp.add_argument('directory', nargs='?')
+    imp.add_argument('--list', action='store_true', help='list the levels in the source')
+    imp.add_argument('--level', default='', help='the level to import (needed when there are several)')
+    imp.add_argument('--id')
+    imp.add_argument('--name')
+    imp.add_argument('--author')
+    imp.add_argument('--client', default=None, help='the client folder (game data when the '
+                     'asset library is not built)')
+    imp.set_defaults(func=cmd_import_map)
     for command, help_text, function in (
         ('inspect', 'show an SDK project and its validation result', cmd_inspect),
         ('validate', 'validate an SDK project', cmd_validate),

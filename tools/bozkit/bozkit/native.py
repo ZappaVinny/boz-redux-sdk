@@ -148,6 +148,73 @@ def decode_etc1(data: bytes, width: int, height: int) -> bytes:
     return bytes(out)
 
 
+PVRTC_4BPP = (0x8C00, 0x8C02)   # GL_COMPRESSED_RGB(A)_PVRTC_4BPPV1_IMG
+
+
+def _pvrtc_index(bx, by, blocks_x: int, blocks_y: int):
+    """Where block (bx, by) sits: y and x bits interleaved (y first) up to the smaller side,
+    then the rest of the longer side's bits."""
+    smaller = min(blocks_x, blocks_y)
+    index = bx * 0
+    bit, shift = 1, 0
+    while bit < smaller:
+        index = index | ((by & bit) << shift) | ((bx & bit) << (shift + 1))
+        bit <<= 1
+        shift += 1
+    rest = (by if blocks_x < blocks_y else bx) >> shift
+    return index | (rest << (2 * shift))
+
+
+def decode_pvrtc4(data: bytes, width: int, height: int) -> bytes:
+    """PVRTC 4 bits a texel (the iOS packs): per 4 x 4 block two colours, blended from the four
+    nearest blocks, and a 2-bit weight between them per texel. Needs numpy."""
+    import numpy
+    blocks_x, blocks_y = max(2, width // 4), max(2, height // 4)
+    words = numpy.frombuffer(data, dtype='<u4', count=blocks_x * blocks_y * 2).reshape(-1, 2)
+    by, bx = numpy.mgrid[0:blocks_y, 0:blocks_x]
+    order = _pvrtc_index(bx, by, blocks_x, blocks_y)
+    modulation = words[order, 0].astype(numpy.int64)
+    colour = words[order, 1].astype(numpy.int64)
+
+    def channels(opaque, solid, clear):
+        out = numpy.where(opaque[..., None], numpy.stack(solid, -1), numpy.stack(clear, -1))
+        return out.astype(numpy.float64) * numpy.array([255 / 31, 255 / 31, 255 / 31, 255 / 15])
+
+    c = colour
+    first = channels(c & 0x8000 != 0,
+                     ((c & 0x7C00) >> 10, (c & 0x3E0) >> 5, (c & 0x1E) | ((c & 0x1E) >> 4), c * 0 + 15),
+                     (((c & 0xF00) >> 7) | ((c & 0xF00) >> 11), ((c & 0xF0) >> 3) | ((c & 0xF0) >> 7),
+                      ((c & 0xE) << 1) | ((c & 0xE) >> 2), (c & 0x7000) >> 11))
+    second = channels(c & 0x80000000 != 0,
+                      ((c & 0x7C000000) >> 26, (c & 0x3E00000) >> 21, (c & 0x1F0000) >> 16, c * 0 + 15),
+                      (((c & 0xF000000) >> 23) | ((c & 0xF000000) >> 27),
+                       ((c & 0xF00000) >> 19) | ((c & 0xF00000) >> 23),
+                       ((c & 0xF0000) >> 15) | ((c & 0xF0000) >> 19), (c & 0x70000000) >> 27))
+
+    def upscale(image):
+        # Each block's colour sits at its centre; texels between centres blend (wrapping).
+        def axis(size, count):
+            position = (numpy.arange(size) - 2) / 4.0
+            low = numpy.floor(position).astype(int)
+            return low % count, (low + 1) % count, position - low
+        x0, x1, tx = axis(width, blocks_x)
+        y0, y1, ty = axis(height, blocks_y)
+        tx, ty = tx[None, :, None], ty[:, None, None]
+        top = image[y0][:, x0] * (1 - tx) + image[y0][:, x1] * tx
+        bottom = image[y1][:, x0] * (1 - tx) + image[y1][:, x1] * tx
+        return top * (1 - ty) + bottom * ty
+
+    a, b = upscale(first), upscale(second)
+    ys, xs = numpy.mgrid[0:height, 0:width]
+    own = (ys // 4 % blocks_y, xs // 4 % blocks_x)
+    value = (modulation[own] >> (2 * ((ys % 4) * 4 + xs % 4))) & 3
+    punch = (colour[own] & 1) != 0
+    weight = numpy.where(punch, numpy.array([0, 4, 4, 8])[value], numpy.array([0, 3, 5, 8])[value]) / 8.0
+    out = a + (b - a) * weight[..., None]
+    out[..., 3] = numpy.where(punch & (value == 2), 0, out[..., 3])
+    return numpy.clip(numpy.rint(out), 0, 255).astype(numpy.uint8).tobytes()
+
+
 def encode_etc1(rgb, width: int, height: int) -> bytes:
     """ETC1 blocks for RGB texels (bytes, width x height x 3; sides multiples of 4), the way
     decode_etc1 reads them: individual mode, left/right halves, each half's 4-bit colour and
@@ -236,8 +303,20 @@ def decode_texture_rgba(body: bytes) -> DecodedTexture:
     if not 1 <= mip_count <= 12:
         raise ValueError('invalid cooked CIwTexture mip table')
     mip_sizes = struct.unpack_from(f'<{mip_count}I', body, 47)
-    size = ((width + 3) // 4) * ((height + 3) // 4) * 8
     data_offset = 23 + 0x48
+    if body[23] == 0x21 and struct.unpack_from('<I', body, 31)[0] in PVRTC_4BPP:
+        # Cooked for iOS: PVRTC, 4 bits a texel, at least 8 x 8.
+        size = max(width, 8) * max(height, 8) // 2
+        if mip_sizes[0] != size or data_offset + sum(mip_sizes) > len(body):
+            raise ValueError('invalid cooked PVRTC CIwTexture dimensions')
+        rgba = decode_pvrtc4(body[data_offset:data_offset + size], width, height)
+        # PVRTC is square: a smaller picture was tiled to fill it; keep the picture's own size.
+        source_w, source_h = struct.unpack_from('<HH', body, 13)
+        if 0 < source_w <= width and 0 < source_h <= height and (source_w, source_h) != (width, height):
+            rows = [rgba[y * width * 4:(y * width + source_w) * 4] for y in range(source_h)]
+            return DecodedTexture(source_w, source_h, b''.join(rows), 'PVRTC4')
+        return DecodedTexture(width, height, rgba, 'PVRTC4')
+    size = ((width + 3) // 4) * ((height + 3) // 4) * 8
     if (not width or not height or mip_sizes[0] != size
             or data_offset + sum(mip_sizes) > len(body)):
         raise ValueError('invalid cooked CIwTexture dimensions')

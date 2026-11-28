@@ -196,6 +196,9 @@ class WelcomeDialog(QDialog):
         return str(Path(self.folder.text().strip()).expanduser().resolve())
 
 
+IMPORT_TEMPLATE = 'import'
+
+
 class NewProjectDialog(QDialog):
     def __init__(self, parent, settings: sdkhome.Settings, game_ready: bool,
                  maps: dict | None = None) -> None:
@@ -255,6 +258,22 @@ class NewProjectDialog(QDialog):
         self.templates.setIconSize(QSize(56, 32))
         self.templates.setFixedHeight(150)
         layout.addWidget(self.templates)
+        self.pack_row = QWidget()
+        pack_form = QFormLayout(self.pack_row)
+        pack_form.setContentsMargins(0, 0, 0, 0)
+        pack_line = QHBoxLayout()
+        self.pack_label = QLabel('None')
+        pack_line.addWidget(self.pack_label, 1)
+        pack_line.addWidget(button('Choose…', self.choose_pack))
+        self.pack_level = QComboBox()
+        self.pack_level.currentTextChanged.connect(self.level_changed)
+        self.auto_name = ''
+        pack_form.addRow('Map pack', pack_line)
+        pack_form.addRow('Level', self.pack_level)
+        self.pack_path = ''
+        self.pack_row.setVisible(False)
+        layout.addWidget(self.pack_row)
+        self.templates.currentRowChanged.connect(self.template_changed)
         self.game_ready = game_ready
         self.maps = maps or {}  # library map name -> thumbnail path
         self.note = muted('')
@@ -280,6 +299,8 @@ class NewProjectDialog(QDialog):
             for key, label in maps.LABELS.items():
                 entries.append((key, label, 'The whole original map to change and add to '
                                 '(a fresh copy)', key in self.maps))
+            entries.append((IMPORT_TEMPLATE, 'Import a map pack', 'A level from a .dz, .apk or '
+                            '.zip file, as a new map with its own models to edit', True))
             self.note.setText('Open in Editor to build the map; Build && Run compiles it and '
                               'starts the game in it.'
                               + ('' if self.maps else ' The debug arena and original maps '
@@ -300,6 +321,34 @@ class NewProjectDialog(QDialog):
         self.templates.setCurrentRow(0)
         if not self.name.text():
             self.name.setPlaceholderText('My Map' if self.kind == 'map' else 'My Mod')
+
+    def template_changed(self, *_args) -> None:
+        self.pack_row.setVisible(self.kind == 'map' and self.template() == IMPORT_TEMPLATE)
+
+    def choose_pack(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(self, 'Map pack', str(Path.home()),
+                                                'Map packs (*.dz *.apk *.zip);;All files (*)')
+        if not chosen:
+            return
+        from . import map_import
+        try:
+            levels = list(map_import.find_levels(map_import.open_source(chosen)))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Import a map pack', str(exc))
+            return
+        if not levels:
+            QMessageBox.warning(self, 'Import a map pack', f'{Path(chosen).name} has no levels.')
+            return
+        self.pack_path = chosen
+        self.pack_label.setText(Path(chosen).name)
+        self.pack_level.clear()
+        self.pack_level.addItems(levels)
+
+    def level_changed(self, level: str) -> None:
+        """Name the project after the level until the name is typed in."""
+        if level and self.name.text() in ('', self.auto_name):
+            self.auto_name = level.replace('_', ' ').strip().title()
+            self.name.setText(self.auto_name)
 
     def name_changed(self, text: str) -> None:
         if not self.id_edited:
@@ -335,6 +384,11 @@ class NewProjectDialog(QDialog):
         return item.data(Qt.ItemDataRole.UserRole) if item else ''
 
     def accept(self) -> None:
+        if self.kind == 'map' and self.template() == IMPORT_TEMPLATE:
+            if not self.import_pack():
+                return
+            super().accept()
+            return
         try:
             created = sdk_project.create_project(
                 self.target(), self.mod_id.text().strip(),
@@ -356,6 +410,36 @@ class NewProjectDialog(QDialog):
         self.settings.author = self.author.text().strip()
         self.settings.projects_dir = self.location.text().strip()
         super().accept()
+
+
+    def import_pack(self) -> bool:
+        from PySide6.QtWidgets import QApplication
+        from . import map_import
+        if not self.pack_path:
+            QMessageBox.warning(self, 'Import a map pack', 'Choose a map pack first.')
+            return False
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            created, report = map_import.create_project(
+                self.pack_path, self.target(), self.mod_id.text().strip(),
+                self.name.text().strip() or self.name.placeholderText(),
+                self.author.text().strip(), level=self.pack_level.currentText(),
+                game=asset_library.open_game(self.settings.client),
+                version=self.version.text().strip(),
+                description=self.description.toPlainText().strip())
+        except (OSError, ValueError, sdk_project.ProjectError) as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, 'Import a map pack', str(exc))
+            return False
+        QApplication.restoreOverrideCursor()
+        QMessageBox.information(
+            self, 'Import a map pack',
+            f'Imported {report.level} as a new map project in {created.root}.\n\n'
+            + '\n'.join(report.lines()) + '\n\nPress OK to open the project.')
+        self.created = created
+        self.settings.author = self.author.text().strip()
+        self.settings.projects_dir = self.location.text().strip()
+        return True
 
 
 class ProjectsPage(QWidget):
