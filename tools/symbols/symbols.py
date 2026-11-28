@@ -512,6 +512,24 @@ def dump_console_doc(db, notes):
                 c["name"], c.get("type", ""), default, md_cell(c.get("used_by", "")),
                 md_cell(n.get("note", "")), md_cell(n.get("status", ""))))
         out.append("")
+    weapons = notes.get("weapon", [])
+    if weapons:
+        out.append("## Weapon names")
+        out.append("")
+        out.append("The names to type into the Developer mod's weapon **Give** box, and into variables")
+        out.append("that take a weapon (`PlayerStartWeapon`). Case does not matter (`MP40` = `mp40`).")
+        out.append("A weapon can only be given on a map that has it (the **Maps** column; the Tutorial")
+        out.append("uses Kino's). The game keeps no name for some Pack-a-Punched weapons: type their")
+        out.append("number (`0xfd9f3745`) instead. **Upgrade** is what Pack-a-Punch turns it into.")
+        out.append("")
+        out.append("| Name | Kind | Maps | Upgrade | Notes |")
+        out.append("| --- | --- | --- | --- | --- |")
+        for w in weapons:
+            up = w.get("upgrade", "")
+            out.append("| `%s` | %s | %s | %s | %s |" % (w["name"], md_cell(w.get("kind", "")),
+                       "All" if w.get("maps") == "all" else md_cell(w.get("maps", "")),
+                       "`%s`" % up if up else "", md_cell(w.get("note", ""))))
+        out.append("")
     return "\n".join(out)
 
 

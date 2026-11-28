@@ -99,3 +99,342 @@ note = "No handler in the release build: does nothing. The Developer mod's `perk
 status = "no effect"
 [command.ResetAllPerks]
 note = "Removes the player's perks."
+
+# Weapon names for the "Weapon names" section: every weapon in the game's weapons groups
+# (bozkit weapons.read_level over kino, callofthedead and ascension; the tutorial uses Kino's).
+# kind is the fire mode (CPlayerWeapon behaviour), upgrade its Pack-a-Punch weapon.
+[[weapon]]
+name = "Afterburner"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "ak74u"
+kind = "Automatic"
+maps = "all"
+upgrade = "ak74u2"
+[[weapon]]
+name = "ak74u2"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "Aug"
+kind = "Automatic"
+maps = "all"
+upgrade = "aug50m3"
+[[weapon]]
+name = "aug50m3"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "bh_bomb"
+kind = "Gersch device"
+maps = "Ascension"
+[[weapon]]
+name = "calamity"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "chinabeach"
+kind = "Launcher"
+maps = "all"
+[[weapon]]
+name = "chinaLake"
+kind = "Launcher"
+maps = "all"
+upgrade = "chinabeach"
+[[weapon]]
+name = "claymore"
+kind = "Claymore"
+maps = "all"
+[[weapon]]
+name = "Cobra"
+kind = "Single shot"
+maps = "all"
+[[weapon]]
+name = "colt45"
+kind = "Single shot"
+maps = "all"
+upgrade = "0xb03d9bd6"
+[[weapon]]
+name = "colt45_laststand"
+kind = "Single shot"
+maps = "all"
+upgrade = "0xb03d9bd6"
+note = "The pistol the game gives while you are down (last stand)."
+[[weapon]]
+name = "commando"
+kind = "Automatic"
+maps = "all"
+upgrade = "predator"
+[[weapon]]
+name = "cz72"
+kind = "Single shot"
+maps = "all"
+upgrade = "calamity"
+[[weapon]]
+name = "EpC"
+kind = "Burst"
+maps = "all"
+[[weapon]]
+name = "EQX"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "famas"
+kind = "Automatic"
+maps = "all"
+upgrade = "EQX"
+[[weapon]]
+name = "fn_fal"
+kind = "Single shot"
+maps = "all"
+upgrade = "EpC"
+[[weapon]]
+name = "frag_grenade"
+kind = "Grenade"
+maps = "all"
+[[weapon]]
+name = "G11"
+kind = "Burst"
+maps = "all"
+upgrade = "G115"
+[[weapon]]
+name = "G115"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "galil"
+kind = "Automatic"
+maps = "all"
+upgrade = "lamentation"
+[[weapon]]
+name = "H115"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "hades"
+kind = "Shotgun"
+maps = "all"
+[[weapon]]
+name = "hk21"
+kind = "Automatic"
+maps = "all"
+upgrade = "H115"
+[[weapon]]
+name = "hs10"
+kind = "Shotgun"
+maps = "all"
+upgrade = "0x9a4ec79e"
+[[weapon]]
+name = "humangun"
+kind = "V-R11"
+maps = "Call of the Dead"
+upgrade = "lazarus"
+[[weapon]]
+name = "knife"
+kind = "Melee"
+maps = "all"
+note = "The melee knife every player has."
+[[weapon]]
+name = "knife_bowie"
+kind = "Melee"
+maps = "Kino der Toten"
+[[weapon]]
+name = "knife_sickle"
+kind = "Melee"
+maps = "Call of the Dead, Ascension"
+[[weapon]]
+name = "Kollider"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "KQV"
+kind = "Single shot"
+maps = "all"
+upgrade = "Mnesia"
+[[weapon]]
+name = "KQX"
+kind = "Burst"
+maps = "all"
+upgrade = "skullcrusher"
+[[weapon]]
+name = "lamentation"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "lazarus"
+kind = "V-R11"
+maps = "Call of the Dead"
+[[weapon]]
+name = "m_sally_laststand"
+kind = "Launcher"
+maps = "all"
+note = "The pistol the game gives while you are down (last stand)."
+[[weapon]]
+name = "matryoshka_doll"
+kind = "Matryoshka doll"
+maps = "Call of the Dead, Ascension"
+[[weapon]]
+name = "minigun"
+kind = "Death Machine"
+maps = "Call of the Dead, Ascension"
+[[weapon]]
+name = "Mnesia"
+kind = "Single shot"
+maps = "all"
+[[weapon]]
+name = "monkeyBomb"
+kind = "Monkey bomb"
+maps = "Kino der Toten"
+[[weapon]]
+name = "mp40"
+kind = "Automatic"
+maps = "all"
+upgrade = "Afterburner"
+[[weapon]]
+name = "mp5k"
+kind = "Automatic"
+maps = "all"
+upgrade = "Kollider"
+[[weapon]]
+name = "Mpl"
+kind = "Automatic"
+maps = "all"
+upgrade = "0x0e48e51f"
+[[weapon]]
+name = "olympia"
+kind = "Shotgun"
+maps = "all"
+upgrade = "hades"
+[[weapon]]
+name = "perkColaBlue"
+kind = "Melee"
+maps = "all"
+note = "The perk machine's drinking animation, not a weapon to give."
+[[weapon]]
+name = "perkColaGreen"
+kind = "Melee"
+maps = "all"
+note = "The perk machine's drinking animation, not a weapon to give."
+[[weapon]]
+name = "perkColaRed"
+kind = "Melee"
+maps = "all"
+note = "The perk machine's drinking animation, not a weapon to give."
+[[weapon]]
+name = "perkColaYellow"
+kind = "Melee"
+maps = "all"
+note = "The perk machine's drinking animation, not a weapon to give."
+[[weapon]]
+name = "phantom"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "pm63"
+kind = "Automatic"
+maps = "all"
+upgrade = "TR"
+[[weapon]]
+name = "predator"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "python"
+kind = "Revolver"
+maps = "all"
+upgrade = "Cobra"
+[[weapon]]
+name = "R115"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "Raid"
+kind = "Shotgun"
+maps = "all"
+[[weapon]]
+name = "raygun"
+kind = "Launcher"
+maps = "all"
+upgrade = "0xfd9f3745"
+[[weapon]]
+name = "RPK"
+kind = "Automatic"
+maps = "all"
+upgrade = "R115"
+[[weapon]]
+name = "SEMTEX"
+kind = "Special grenade"
+maps = "Call of the Dead"
+[[weapon]]
+name = "skullcrusher"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "spas12"
+kind = "Shotgun"
+maps = "all"
+upgrade = "0x1c421e22"
+[[weapon]]
+name = "spectre"
+kind = "Automatic"
+maps = "all"
+upgrade = "phantom"
+[[weapon]]
+name = "stakeout"
+kind = "Shotgun"
+maps = "all"
+upgrade = "Raid"
+[[weapon]]
+name = "thundergun"
+kind = "Thundergun"
+maps = "all"
+upgrade = "0x94576769"
+[[weapon]]
+name = "TR"
+kind = "Automatic"
+maps = "all"
+[[weapon]]
+name = "Wunderwaffe"
+kind = "Wunderwaffe"
+maps = "Call of the Dead"
+[[weapon]]
+name = "0x0e48e51f"
+kind = "Automatic"
+maps = "all"
+note = "Pack-a-Punched `Mpl`: the game keeps no name for it, so type the number."
+[[weapon]]
+name = "0x1c421e22"
+kind = "Automatic shotgun"
+maps = "all"
+note = "Pack-a-Punched `spas12`: the game keeps no name for it, so type the number."
+[[weapon]]
+name = "0x5886878d"
+kind = "Launcher"
+maps = "all"
+note = "Unnamed in the game files and no weapon upgrades to it; what it is is unknown."
+[[weapon]]
+name = "0x8d78eee1"
+kind = "Shotgun"
+maps = "all"
+note = "Unnamed in the game files and no weapon upgrades to it; what it is is unknown."
+[[weapon]]
+name = "0x94576769"
+kind = "Thundergun"
+maps = "all"
+note = "Pack-a-Punched `thundergun`: the game keeps no name for it, so type the number."
+[[weapon]]
+name = "0x9a4ec79e"
+kind = "Shotgun"
+maps = "all"
+note = "Pack-a-Punched `hs10`: the game keeps no name for it, so type the number."
+[[weapon]]
+name = "0xb03d9bd6"
+kind = "Launcher"
+maps = "all"
+note = "Pack-a-Punched `colt45` (also the last-stand pistol): the game keeps no name for it, so type the number."
+[[weapon]]
+name = "0xfd9f3745"
+kind = "Launcher"
+maps = "all"
+note = "Pack-a-Punched `raygun`: the game keeps no name for it, so type the number."
