@@ -66,9 +66,15 @@ class NavRebuildTests(unittest.TestCase):
             self.assertTrue(all((poly.flags, poly.extra) == (1, 0) for poly in decoded.polys))
             self.assertEqual(decoded.off_mesh_count, 0)
         self.assertTrue(walkable(built, (3.2, 0.0, 3.2)))
-        with self.assertRaises(ValueError):
-            navbuild.build(empty_navmesh(), [(v[0] + 50, v[1], v[2]) for v in vertices],
-                           triangles)
+        # Geometry past the template's box grows it by whole tiles, both ways.
+        template = navigation.decode(empty_navmesh())
+        for shift in (50.0, -50.0):
+            moved = navbuild.build(empty_navmesh(), [(v[0] + shift, v[1], v[2]) for v in vertices],
+                                   triangles)
+            self.assertTrue(walkable(moved, (3.2 + shift, 0.0, 3.2)))
+            origin = navigation.decode(moved).origin
+            tiles = (template.origin[0] - origin[0]) / template.tile_width
+            self.assertAlmostEqual(tiles, round(tiles), places=4)
 
     def test_blocking_obstacles_are_not_floor(self):
         # A raised slab: walkable floor on its own, never walkable when flagged as blocking.

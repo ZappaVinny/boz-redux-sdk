@@ -334,9 +334,9 @@ class BuildTests(unittest.TestCase):
                 Scene().floor().body(paint_box(navpaint.BLOCKED, 2, 2, 3, 3), helper=fake)
         self.assertIs(old, navbuild._run)
 
-    def test_outside_the_bounds_is_an_error(self):
-        with self.assertRaises(ValueError):
-            Scene().floor().body(paint_box(navpaint.FLOOR, 30, 30, 31, 31))
+    def test_paint_outside_the_bounds_is_left_out(self):
+        self.assertEqual(Scene().floor().body(paint_box(navpaint.FLOOR, 30, 30, 31, 31)),
+                         Scene().floor().body())
 
 
 

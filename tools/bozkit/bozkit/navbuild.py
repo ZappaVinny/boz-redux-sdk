@@ -472,7 +472,8 @@ class Builder:
         xs = [v[0] for v in vertices_m]
         zs = [v[2] for v in vertices_m]
         self._bounds = (min(xs), min(zs), max(xs), max(zs))
-        self._check(self._bounds)
+        ys = [v[1] for v in vertices_m]
+        self._grow((min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs)))
         self.doors = list(doors)
         # Recast puts floor up to a cell above the geometry and Detour drops a link whose end lies
         # below the tile's floor: links start half a cell up (Detour still finds the floor under).
@@ -484,23 +485,35 @@ class Builder:
         self._geometry = _pack_geometry(vertices_m, _facing_up(vertices_m, triangles))
         self._blocking = _pack_blocking(blocking, len(triangles)) if blocking else None
 
-    def _check(self, bounds) -> None:
-        settings = self.settings
-        if bounds[0] < settings.bmin[0] or bounds[2] > settings.bmax[0] or \
-                bounds[1] < settings.bmin[2] or bounds[3] > settings.bmax[2]:
-            raise ValueError('geometry lies outside the navmesh bounds of the template')
+    def _grow(self, low, high) -> None:
+        """Widen the template's navmesh box to hold the geometry (the game reads only the tiles,
+        CIsNavMesh::Serialise). Whole tiles are added, so the template's tiles keep their place."""
+        mesh, settings = self.mesh, self.settings
+        width, margin = mesh.tile_width, 1.0
+        extra = [max(0, math.ceil((settings.bmin[a] - (low[a] - margin)) / width)) for a in (0, 2)]
+        origin = (mesh.origin[0] - extra[0] * width, mesh.origin[1], mesh.origin[2] - extra[1] * width)
+        bmin = (min(settings.bmin[0], origin[0]), min(settings.bmin[1], low[1] - margin),
+                min(settings.bmin[2], origin[2]))
+        bmax = (max(settings.bmax[0], high[0] + margin),
+                max(settings.bmax[1], high[1] + settings.agent_height + margin),
+                max(settings.bmax[2], high[2] + margin))
+        if (origin, bmin, bmax) == (mesh.origin, settings.bmin, settings.bmax):
+            return
+        mesh.origin, settings.bmin, settings.bmax = origin, bmin, bmax
+        raw = bytearray(mesh.config.raw)
+        struct.pack_into('<3f3f', raw, 56, *bmin, *bmax)
+        mesh.config.raw = bytes(raw)
 
     def grid(self, paint=None) -> list[tuple[int, int]]:
         """Every tile the geometry or smooth floor may reach."""
         mesh, settings, box = self.mesh, self.settings, self._bounds
         painted = paint.bounds() if paint else None
         if painted:
-            outside = painted[0] < settings.bmin[0] or painted[3] > settings.bmax[0] or \
-                painted[2] < settings.bmin[2] or painted[5] > settings.bmax[2]
-            if outside:
-                raise ValueError('walkable paint lies outside the navmesh bounds of the template')
-            box = (min(box[0], painted[0]), min(box[1], painted[2]),
-                   max(box[2], painted[3]), max(box[3], painted[5]))
+            # Paint past the geometry's box (grown in _grow) has nothing to stand on: left out.
+            box = (max(settings.bmin[0], min(box[0], painted[0])),
+                   max(settings.bmin[2], min(box[1], painted[2])),
+                   min(settings.bmax[0], max(box[2], painted[3])),
+                   min(settings.bmax[2], max(box[3], painted[5])))
         columns = math.ceil((settings.bmax[0] - mesh.origin[0]) / mesh.tile_width)
         rows = math.ceil((settings.bmax[2] - mesh.origin[2]) / mesh.tile_width)
         first_x = max(0, math.floor((box[0] - mesh.origin[0]) / mesh.tile_width) - 1)
