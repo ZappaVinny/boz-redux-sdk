@@ -20,7 +20,7 @@ from . import convert, game
 from . import link
 
 LIBRARY_NAME = "BOZ Game"
-PALETTE_VERSION = 7   # 7: one Zombie spawn (Type), trap kinds, Window
+PALETTE_VERSION = 8   # 7: one Zombie spawn (Type), trap kinds, Window; 8: Marker
 _build = {"process": None}
 
 
@@ -248,7 +248,8 @@ def _land_at(obj, point) -> None:
 
 # A placed volume's first size (cm): a room for sectors and zones, a doorway for portals.
 VOLUME_SIZES = {"sector": (600.0, 300.0, 600.0), "zone": (600.0, 300.0, 600.0),
-                "portal": (20.0, 250.0, 150.0), "lure": (60.0, 60.0, 60.0)}
+                "portal": (20.0, 250.0, 150.0), "lure": (60.0, 60.0, 60.0),
+                "marker": (20.0, 20.0, 20.0)}
 
 
 def _place_piece(scene, key: str, label: str, position, rotation):

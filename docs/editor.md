@@ -84,7 +84,7 @@ The **World** tab is where you build the level.
 | --- | --- |
 | **Game prefabs** | Machines (perks, Pack-a-Punch, mystery box, power switch), Buying (wall buys), Doors (including **Debris**), Barricades (including **Window**), Defence (traps, trap switch), Teleporting (**Teleporter**, **Wormhole**) |
 | **Level markers** | Spawns, Jump points, Sound |
-| **Volumes** | Trigger, Hit, Use, and the map's [Zone](how-a-map-works.md#zones), [Sector](how-a-map-works.md#sectors) and Portal |
+| **Volumes** | Trigger, Hit, Use, [Marker](#markers), and the map's [Zone](how-a-map-works.md#zones), [Sector](how-a-map-works.md#sectors) and Portal |
 | **Models**, **Textures** | Everything from every map |
 | **My prefabs**, **My assets** | Your own |
 
@@ -213,7 +213,7 @@ The viewport's switches are at the left of the tool settings bar (also in the si
 tab). They switch overlays:
 
 - **Markers**;
-- **Volumes**: your trigger, use, hit, sector, zone and portal volumes. Its arrow has a tick box
+- **Volumes**: your trigger, use, hit, sector, zone and portal volumes, lure points and markers. Its arrow has a tick box
   for each kind, and **Shipped level** adds the shipped level's own trigger and collision shapes;
 - **Links** between objects;
 - **Walkable** and **Collision**, which build the map and show where people can walk (blue, orange
@@ -230,6 +230,17 @@ wall or can't reach a room. Turn on **Show → Walkable**:
 
 It needs the navmesh helper ([Installation](getting-started.md#the-navmesh-helper)). How it works
 inside is in [Map internals](map-internals.md#navigation-meshes).
+
+### Markers
+
+A **Marker** is an empty point for scripts. Nothing shows or happens at it in the game; scripts
+read where it is and which way it faces (its arrows), to put something or someone there:
+
+```lua
+local spot = boz.get("Spot")
+spot:position()                  -- {x, y, z}
+boz.player():teleport(spot)      -- stands there, facing its way
+```
 
 ### Remixing a shipped map
 

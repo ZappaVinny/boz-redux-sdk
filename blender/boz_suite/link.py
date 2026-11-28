@@ -65,7 +65,9 @@ VOLUME_ITEMS = [("trigger", "Trigger", "Sends \"enter\" and \"exit\" when player
                  4),
                 ("portal", "Portal", "A doorway between two sectors: the game sees through it", 5),
                 ("lure", "Lure point", "Zombies go here while a script runs it "
-                 "(boz.get(\"Name\"):start()), like a monkey bomb pulls them", 6)]
+                 "(boz.get(\"Name\"):start()), like a monkey bomb pulls them", 6),
+                ("marker", "Marker", "An empty point that does nothing in the game: scripts read "
+                 "where it is and which way it faces (boz.get(\"Name\"):position())", 7)]
 LURE_ARRIVE_ITEMS = [("wait", "Gather and wait", "They stop near it and wait"),
                      ("attack", "Attack it", "They swing at it: scripts hear \"hit\" each time")]
 WHO_ITEMS = [("players", "Players", ""), ("zombies", "Zombies", ""),

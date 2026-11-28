@@ -572,7 +572,7 @@ def empty_world(base: str = 'kino') -> 'World':
 
 FORMAT = 3
 OBJECT_NAME_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,47}$')
-VOLUME_KINDS = ('trigger', 'hit', 'use', 'sector', 'zone', 'portal', 'lure')
+VOLUME_KINDS = ('trigger', 'hit', 'use', 'sector', 'zone', 'portal', 'lure', 'marker')
 # Volumes that shape the map rather than send events: a sector (a room the game draws only when
 # it can see it), a zone (an area whose zombie spawns wake when a door opens it) and a portal (a
 # doorway between two sectors). They compile to the level's sectors and areas, not entities.
@@ -1273,6 +1273,8 @@ def describe(world: World) -> list[dict]:
             entry.update({'class': 'Lure', 'kind': 'lure'})
             settings = {key: {'value': item.properties.get(key, value)}
                         for key, value in LURE_SETTINGS.items()}
+        elif isinstance(item, Volume) and item.kind_of == 'marker':
+            entry.update({'class': 'Object', 'kind': 'marker'})
         elif isinstance(item, Volume):
             entry['class'] = 'Volume'
             entry.update({'volume': item.kind_of, 'who': item.who, 'once': item.once,
@@ -1363,7 +1365,9 @@ TRIGGER_SOURCE = 'boz:trigger_volume'
 HIT_SOURCE = 'boz:hit_volume'
 USE_SOURCE = 'boz:use_volume'
 LURE_SOURCE = 'boz:lure_point'
-VOLUME_SOURCES = {'trigger': TRIGGER_SOURCE, 'hit': HIT_SOURCE, 'use': USE_SOURCE, 'lure': LURE_SOURCE}
+MARKER_SOURCE = 'boz:marker'   # an empty point scripts read (position, rotation): nothing in game
+VOLUME_SOURCES = {'trigger': TRIGGER_SOURCE, 'hit': HIT_SOURCE, 'use': USE_SOURCE, 'lure': LURE_SOURCE,
+                  'marker': MARKER_SOURCE}
 # Lures scripts point anywhere (boz.lure): every map built with the SDK has these, out of sight.
 LURE_POOL = 4
 LURE_POOL_NAME = 'boz_lure_{}'

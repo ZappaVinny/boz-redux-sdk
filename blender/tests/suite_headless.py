@@ -100,6 +100,12 @@ def map_volume_checks(anchor, door):
           and lure.properties.get("seconds") == 12.5 and lure.properties.get("enabled") is False
           and lure.properties.get("zombies") == 2,
           f"a Lure point is written with its settings ({lure.properties})")
+    # A Marker: an empty point with arrows, written back as a marker where it stands.
+    spot = convert.volume_object(world.Volume("Spot", "marker", size=(20.0, 20.0, 20.0)), scene)
+    spot.location = (anchor[0] + 2600.0, anchor[1], anchor[2] + 30.0)
+    check(spot.empty_display_type == "ARROWS", "a Marker shows arrows")
+    marker = next(v for v in link.scene_to_world(scene, []).volumes if v.name == "Spot")
+    check(marker.kind_of == "marker", f"a Marker is written as a marker ({marker.kind_of})")
 
 
 def walk_checks(label):

@@ -795,7 +795,7 @@ def model_object(model: "world.Model", scene, parent=None, data=None):
 VOLUME_MESH = "BOZ Volume"
 VOLUME_COLOURS = {"trigger": (0.2, 0.85, 0.75), "hit": (1.0, 0.25, 0.15), "use": (0.35, 1.0, 0.3),
                   "sector": (0.3, 0.45, 1.0), "zone": (1.0, 0.75, 0.1), "portal": (0.85, 0.3, 1.0),
-                  "lure": (1.0, 0.45, 0.8)}
+                  "lure": (1.0, 0.45, 0.8), "marker": (0.95, 0.95, 0.95)}
 VOLUME_ALPHA = {"sector": 0.06, "zone": 0.06}   # big boxes: faint, the wire shows them
 
 
@@ -856,7 +856,8 @@ def colour_volume(obj) -> None:
         return
     obj.instance_type = "COLLECTION"
     obj.instance_collection = volume_box(obj.boz.volume)
-    obj.empty_display_type = "CUBE"
+    # A marker is a point: arrows show which way it faces (its box only helps to find it).
+    obj.empty_display_type = "ARROWS" if obj.boz.volume == "marker" else "CUBE"
     obj.empty_display_size = world.TRIGGER_SIZE / 2
     obj.hide_render = True
 

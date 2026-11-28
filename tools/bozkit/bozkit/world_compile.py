@@ -13,7 +13,8 @@ from .hashing import iw_hash
 from .world import (BLOCK_MARGIN, CHALK_FIELD, COLLISION_PARTS, HIT_SOURCE, INGAME, Instance,
                     Layout, Mesh, Model, PLAYER_RADIUS, Placement, Prefab, TRIGGER_SIZE, TRIGGER_SOURCE, Texture, UNIT,
                     USE_SOURCE, Volume, WEAPON_FIELD, World, WorldError, describe, lower, object_names,
-                    script_of, texture_key, validate, validate_layout, walk, world_references, LURE_SOURCE)
+                    script_of, texture_key, validate, validate_layout, walk, world_references, LURE_SOURCE,
+                    MARKER_SOURCE)
 
 def _moveable_poi(spec) -> bool:
     """Lets the entity's point of interest (its use prompt) follow it when a script moves it:
@@ -634,8 +635,8 @@ class _Level:
     def entity(self, entity: Placement, move_existing: bool) -> None:
         from . import reflect, resources
 
-        if entity.source == LURE_SOURCE:
-            self._lure_point(entity)
+        if entity.source in (LURE_SOURCE, MARKER_SOURCE):
+            self._locator(entity, 'lure' if entity.source == LURE_SOURCE else 'marker')
             return
         if entity.source == TRIGGER_SOURCE:
             self._trigger_volume(entity)
@@ -811,17 +812,18 @@ class _Level:
         self.own.add(id(resource))
         self.script(entity)
 
-    def _lure_point(self, entity: Placement) -> None:
-        """A lure: a point zombies can be sent to (boz.lure), copied from Call of the Dead's AI
-        goals (a CLocator with its transform, name and navmesh target). It does nothing until a
-        script uses it: it starts inactive, and nothing walkable changes."""
+    def _locator(self, entity: Placement, what: str) -> None:
+        """A lure (a point zombies can be sent to, boz.lure) or a marker (a point scripts read),
+        copied from Call of the Dead's AI goals (a CLocator with its transform, name and navmesh
+        target). It does nothing until a script uses it: it starts inactive, and nothing walkable
+        changes."""
         from . import resources
 
         if self._lure_template is None:
             self._lure_template = self._template_spec(LURE_TEMPLATE, 'CLocator')
         spec = copy.deepcopy(self._lure_template)
         self.copies += 1
-        name = script_of(entity).get('name') or f'{self.name}_lure_{self.copies}'
+        name = script_of(entity).get('name') or f'{self.name}_{what}_{self.copies}'
         self._name(spec, name)
         spec_fields.set_transform(spec, entity.position, entity.quaternion())
         resource = group.Resource(None, iw_hash(name), resources.encode_entity_spec(spec))

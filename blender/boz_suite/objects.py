@@ -833,6 +833,10 @@ class BOZ_PT_object(Panel):
                 layout.prop(settings, "lure_seconds")
                 layout.prop(settings, "lure_enabled")
                 layout.label(text="They walk on the walkable area: keep it reachable")
+            elif settings.volume == "marker":
+                layout.label(text="A point for scripts; nothing in the game:", icon="INFO")
+                layout.label(text=f'boz.get("{convert.object_name(obj)}"):position()')
+                layout.label(text="rotation() is the way its arrows face")
             else:
                 layout.prop(settings, "who", expand=True)
                 layout.prop(settings, "once")

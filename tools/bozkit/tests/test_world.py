@@ -240,6 +240,17 @@ class WorldTests(unittest.TestCase):
         self.assertEqual({k: v['value'] for k, v in entry['settings'].items()},
                          {**world.LURE_SETTINGS, 'arrive': 'attack', 'zombies': 3})
 
+    def test_markers(self):
+        # A Marker compiles to an empty named entity; scripts see a plain boz.Object.
+        built = world.World('kino', inherit=True)
+        built.volumes = [world.Volume('Spot', 'marker', position=(10.0, 20.0, 30.0))]
+        self.assertEqual(world.validate(built), [])
+        (placed,) = [e for e in world.lower(built).entities if e.source == world.MARKER_SOURCE]
+        self.assertEqual((world.script_of(placed)['name'], tuple(placed.position)),
+                         ('Spot', (10.0, 20.0, 30.0)))
+        (entry,) = [d for d in world.describe(built) if d['name'] == 'Spot']
+        self.assertEqual((entry['class'], entry['kind']), ('Object', 'marker'))
+
     def test_describe_lists_scripts_and_volumes(self):
         built = world.World('kino', inherit=True, meshes=[crate_mesh()])
         built.prefabs = [vault()]
