@@ -85,6 +85,68 @@ function player.position()
     return entity and require("boz.engine.entities").position(entity) or nil
 end
 
+-- CPlayerController's navmesh state (CPlayerController::FixedStep @0x4a1d8e3c): the polygon the
+-- player stands on (0: the game finds the nearest one under them next step), the eye height (cm)
+-- and the level's navmesh query and filter.
+local NAV_OWNER, NAV_POLY = core.offset("CPlayerController", "navQuery"), core.offset("CPlayerController", "navPoly")
+local EYE_HEIGHT = core.offset("CPlayerController", "eyeHeight")
+local NAV_QUERY, NAV_FILTER = core.offset("CIsNavMeshQuery", "query"), core.offset("CIsNavMeshQuery", "filter")
+
+--- How far the player's eyes are above their feet (centimetres), or nil.
+function player.eye_height()
+    local controller = component("CPlayerController")
+    return controller and game.read("f32", controller + EYE_HEIGHT) or nil
+end
+
+--- The highest walkable floor under a point {x, y, z} (centimetres) within depth (cm, 1000) and
+--- reach (cm to the side, 10): its height and the x, z of its nearest point, or nil.
+function player.floor_below(position, depth, reach)
+    local controller = component("CPlayerController")
+    local owner = controller and game.read("u32", controller + NAV_OWNER) or 0
+    local query = owner ~= 0 and game.read("u32", owner + NAV_QUERY) or 0
+    if query == 0 then
+        return nil
+    end
+    local x, y, z = core.xyz(position)
+    depth = depth or 1000
+    local side = (reach or 10) / 100
+    local buffer = core.scratch("player.floor_below", 40)   -- centre, extents, ref, nearest point
+    local centre, extents, ref, nearest = buffer, buffer + 12, buffer + 24, buffer + 28
+    -- The game's search gives the polygon nearest the box's middle: slices of 1 m from the top
+    -- down find the highest floor first. Metres, like the navmesh.
+    local top = y
+    while top > y - depth do
+        local slice = math.min(100, top - (y - depth))
+        core.write_vec3(centre, {x / 100, (top - slice / 2) / 100, z / 100})
+        core.write_vec3(extents, {side, slice / 200, side})
+        game.write("u32", ref, 0)
+        core.call("Nav_FindNearestPoly", query, centre, extents, owner + NAV_FILTER, ref, nearest)
+        local height = game.read("u32", ref) ~= 0 and game.read("f32", nearest + 4) * 100
+        if height and height <= y + 1 then   -- the search also returns floor just above the box
+            return height, game.read("f32", nearest) * 100, game.read("f32", nearest + 8) * 100
+        end
+        top = top - slice
+    end
+    return nil
+end
+
+--- Puts the player on the floor under them as they are now, without moving them: the game
+--- finds the nearest walkable polygon under their feet on its next step.
+function player.land()
+    local controller = component("CPlayerController")
+    if not controller then
+        return false
+    end
+    game.write("u32", controller + NAV_POLY, 0)
+    return true
+end
+
+--- The way the player faces, a quaternion {x, y, z, w}, or nil.
+function player.rotation()
+    local entity = map.player()
+    return entity and require("boz.engine.entities").rotation(entity) or nil
+end
+
 --- Moves the player (a position like player.position()'s).
 function player.teleport(position)
     local entity = map.player()
@@ -113,6 +175,9 @@ function player.place_at(position, rotation)
         return false
     end
     local q = rotation or {0, 0, 0, 1}
+    if q.w then
+        q = {q.x, q.y, q.z, q.w}   -- as rotation() and objects give it
+    end
     local function turn(v)   -- v turned by q
         local x, y, z, w = q[1], q[2], q[3], q[4]
         local tx, ty, tz = 2 * (y * v[3] - z * v[2]), 2 * (z * v[1] - x * v[3]), 2 * (x * v[2] - y * v[1])

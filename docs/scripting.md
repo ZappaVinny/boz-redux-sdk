@@ -66,7 +66,10 @@ Get one with `boz.player()`, or from a hook's `player` argument.
 | `give_perk(name)`, `take_perk(name)`, `has_perk(name)`, `perks()` | Perks |
 | `give_weapon(name)`, `take_weapon(name)`, `weapon()` | Weapons. The new weapon goes in hand. |
 | `position()` | Where the player is (eye height) |
-| `teleport(place, options)` | Moves the player. On an object they stand on it, facing its way (a prefab of yours: where it is placed); a position is eye height, like `position()`. Options: `via` (an object to stop over at first, held still with their view fixed, as in the game's wormhole), `seconds` (the stop-over, 2: the game's wormhole time), `effect` (the teleport flash, true), `done(player)` (runs on arrival). |
+| `teleport(place, options)` | Moves the player. On an object they stand on it, facing its way (a prefab of yours: where it is placed); a position is eye height, like `position()`. Options: `via` (an object to stop over at first, held still with their view fixed, as in the game's wormhole), `seconds` (the stop-over, 2: the game's wormhole time), `effect` (the teleport flash, true), `keep_view` (true: they keep facing their own way), `done(player)` (runs on arrival). |
+| `fall(options)` | Lets them drop off a ledge they walk into, with gravity, onto the floor below; they keep their view and walk on from there. Call it from a Trigger volume at the edge for a one-way drop. Options: `speed` (forward, cm/s, 250), `gravity` (cm/s², 981), `radius` (how close to a wall they go, cm, 40), `depth` (the deepest drop, cm, 1500), `done(player, landed)`. False when they stand still or nothing is below. |
+| `land()` | Puts them on the floor under them, after you moved them to a position |
+| `floor_below(position)` | The height (cm) of the walkable floor under a point, or nil |
 | `zone()`, `sector()` | The [zone and sector](#zones-and-sectors) the player is in, or nil |
 | `movement()`, `set_movement(on, look)` | Off holds the player where they stand. With `look` false their view is held too. |
 | `downed()`, `kill()` | Down in last stand, or killed |
@@ -81,6 +84,14 @@ if player:spend(1000) then
     player:give_perk("Juggernog")
     player:set_speed("SprintSpeed", 1.5)
 end
+```
+
+A one-way drop: a Trigger volume called `Ledge` along the edge.
+
+```lua
+boz.get("Ledge"):on("enter", function(ledge, player)
+    player:fall()
+end)
 ```
 
 ## Zombies
