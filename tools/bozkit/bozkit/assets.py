@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -517,7 +518,12 @@ def check(asset: AssetDef, model: GameModel, textures: list[world.Texture]) -> t
 
 
 def mesh_name(name: str) -> str:
-    return f'asset_{name}'
+    """The game mesh of asset *name*: a world name (lower case, at most 32), so a long or
+    capitalised asset name still builds; a shortened one ends in a hash of the whole name."""
+    mesh = 'asset_' + re.sub(r'[^a-z0-9_]', '_', name.lower())
+    if world.NAME_RE.fullmatch(mesh):
+        return mesh
+    return f'{mesh[:25]}_{zlib.crc32(name.encode("utf-8")) & 0xffffff:06x}'
 
 
 def to_mesh(name: str, model: GameModel, textures: list[world.Texture]) -> world.Mesh:
@@ -535,6 +541,12 @@ def attach(world_: world.World, source: Path) -> world.World:
         if isinstance(item, world.Model) and item.asset:
             wanted.setdefault(item.asset, []).append(item)
     have = {mesh.name for mesh in world_.meshes}
+    by_mesh: dict[str, str] = {}
+    for name in wanted:   # Door and door would build to one mesh: the second would show the first
+        other = by_mesh.setdefault(mesh_name(name), name)
+        if other != name:
+            raise world.WorldError(f'assets {other} and {name} differ only in case or symbols; '
+                                   'rename one')
     for name, models in wanted.items():
         try:
             asset = load_def(source, name)

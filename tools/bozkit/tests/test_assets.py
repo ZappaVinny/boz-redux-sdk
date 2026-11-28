@@ -151,5 +151,21 @@ class Attach(unittest.TestCase):
                 assets.attach(placed, Path(temp))
 
 
+    def test_names_that_build_to_one_mesh(self):
+        placed = world.World('kino', inherit=True, models=[world.Model('A', asset='Door'),
+                                                           world.Model('B', asset='door')])
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(world.WorldError, 'Door and door'):
+                assets.attach(placed, Path(temp))
+
+class MeshNameTest(unittest.TestCase):
+    def test_any_asset_name_makes_a_world_name(self):
+        self.assertEqual(assets.mesh_name('crate'), 'asset_crate')       # unchanged
+        long = assets.mesh_name('door_Link_sC_oGC_and_sC_oLC')
+        self.assertTrue(world.NAME_RE.fullmatch(long), long)
+        self.assertEqual(assets.mesh_name('Door_Big'), 'asset_door_big')
+        self.assertNotEqual(assets.mesh_name('a' * 30 + '_one'), assets.mesh_name('a' * 30 + '_two'))
+
+
 if __name__ == '__main__':
     unittest.main()
