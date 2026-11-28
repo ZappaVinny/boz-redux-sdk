@@ -178,13 +178,29 @@ function Piece:is_open()
     return self:get("m_DoorState") == pieces.DOOR_OPEN
 end
 
---- Opens every closed door for free. Returns how many were opened.
+local door_openers = {}   -- fn() -> count: doors of scripts' own (boz.Debris) to open too
+
+--- Also opens these with open_all_doors: fn() opens its own doors and returns how many.
+function pieces.on_open_all_doors(fn)
+    table.insert(door_openers, fn)
+end
+
+--- Opens every closed door for free (the game's, and scripts' own such as boz.Debris). Returns
+--- how many were opened.
 function pieces.open_all_doors()
     local opened = 0
     for door in pieces.each("CDoor") do
         if not door:is_open() then
             door:use_free()
             opened = opened + 1
+        end
+    end
+    for _, fn in ipairs(door_openers) do
+        local ok, count = pcall(fn)
+        if ok then
+            opened = opened + (tonumber(count) or 0)
+        else
+            log("boz: open_all_doors: " .. tostring(count))
         end
     end
     return opened

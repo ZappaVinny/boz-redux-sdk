@@ -240,6 +240,14 @@ class WorldTests(unittest.TestCase):
         self.assertEqual({k: v['value'] for k, v in entry['settings'].items()},
                          {**world.LURE_SETTINGS, 'arrive': 'attack', 'zombies': 3})
 
+    def test_use_volume_size_is_scaled_like_the_build(self):
+        # Scripts check a Use volume's box: its size times every scale above it.
+        built = world.World('kino', inherit=True)
+        built.prefabs = [world.Prefab('Kiosk', (0.0, 0.0, 0.0), scale=(2.0, 1.0, 2.0),
+                                      parts=[world.Volume('Button', 'use', size=(50.0, 60.0, 70.0))])]
+        (entry,) = [d for d in world.describe(built) if d['name'] == 'Kiosk.Button']
+        self.assertEqual(entry['size'], [100.0, 60.0, 140.0])
+
     def test_markers(self):
         # A Marker compiles to an empty named entity; scripts see a plain boz.Object.
         built = world.World('kino', inherit=True)

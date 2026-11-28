@@ -246,6 +246,36 @@ local function usable(entry, who)
     return false, reason
 end
 
+-- The game offers a Use volume's point within a round reach of its centre (its longest side):
+-- the prompt and the use also need the player within USE_REACH of its box.
+local USE_REACH = 75        -- centimetres past the box's faces (an arm's length)
+local function in_reach(entry, player)
+    if not entry.size or not player or type(player.position) ~= "function" then
+        return true
+    end
+    local handle = engine.get(entry.name)
+    local centre, at = handle:position(), handle:entity_pointer()
+    local q = at ~= 0 and require("boz.engine.entities").rotation(at) or nil
+    local eye = player:position()
+    if not centre or not q or not eye then
+        return true
+    end
+    for _, drop in ipairs({0, 75, 140}) do          -- eye, chest and feet
+        local dx, dy, dz = eye.x - centre.x, eye.y - drop - centre.y, eye.z - centre.z
+        -- Into the box's own axes: the inverse rotation (conjugate) of q.
+        local x, y, z, w = -q.x, -q.y, -q.z, q.w
+        local tx, ty, tz = 2 * (y * dz - z * dy), 2 * (z * dx - x * dz), 2 * (x * dy - y * dx)
+        local lx = dx + w * tx + (y * tz - z * ty)
+        local ly = dy + w * ty + (z * tx - x * tz)
+        local lz = dz + w * tz + (x * ty - y * tx)
+        if math.abs(lx) <= entry.size[1] / 2 + USE_REACH and math.abs(ly) <= entry.size[2] / 2 + USE_REACH
+                and math.abs(lz) <= entry.size[3] / 2 + USE_REACH then
+            return true
+        end
+    end
+    return false
+end
+
 local function fire_volume(event, entry, info, remote)
     if entry.once and entry._fired then
         return
@@ -258,7 +288,8 @@ local function fire_volume(event, entry, info, remote)
         end
         entry._last_hit = clock
     end
-    if not remote and event == "use" and (not usable(entry, who) or not pay(entry.cost)) then
+    if not remote and event == "use" and (not in_reach(entry, who) or not usable(entry, who)
+                                          or not pay(entry.cost)) then
         return
     end
     if not remote and not net.runs_logic() then
@@ -413,6 +444,9 @@ local function show_prompt(entity)
         if entry.volume == "use" and not (entry.once and entry._fired)
                 and not engine.is_hidden(entry.name)
                 and engine.get(entry.name):entity_pointer() == entity then
+            if not in_reach(entry, runtime.player()) then
+                return true                     -- in the game's round reach, not near the box
+            end
             local text = entry.prompt ~= "" and entry.prompt or "Use"
             local can, reason = usable(entry, nil)
             if not can then
@@ -780,7 +814,8 @@ function runtime.start(list, all_names, weapon_list)
         if entry.kind == "volume" then
             volumes[lower(entry.name)] = {name = entry.name, volume = entry.volume, who = entry.who,
                                           once = entry.once, prompt = entry.prompt or "",
-                                          cost = entry.cost or 0, owner = entry.owner or ""}
+                                          cost = entry.cost or 0, owner = entry.owner or "",
+                                          size = entry.size}
             watch_volume(entry)
             if entry.volume == "trigger" and entry.who ~= "players" then
                 local volume = volumes[lower(entry.name)]
@@ -814,5 +849,25 @@ function runtime.start(list, all_names, weapon_list)
         run_start()
     end
 end
+
+-- "Open every door" (pieces.open_all_doors) opens the map's own doors too: each boz.Debris,
+-- and every class extending it, through its open() (scripts' slides and hooks run).
+pieces.on_open_all_doors(function()
+    local opened = 0
+    for _, entry in pairs(entries) do
+        if entry.kind ~= "volume" and not entry.game then
+            local object = runtime.get(entry.name)
+            if object and object.is_a and object:is_a(Debris) and not object:is_open() then
+                local ok, result = pcall(object.open, object, nil)   -- nil: nobody bought it
+                if not ok then
+                    log_error(entry.name .. ":open", result)
+                elseif result ~= false then
+                    opened = opened + 1
+                end
+            end
+        end
+    end
+    return opened
+end)
 
 return runtime

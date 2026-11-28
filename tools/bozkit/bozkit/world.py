@@ -1328,6 +1328,9 @@ def describe(world: World) -> list[dict]:
             if isinstance(item, (Prefab, Volume)) or item.script:
                 name = item.source if getattr(item, 'piece', '') == 'player_spawn' else full
                 out.append(entry_of(name, item, owner))
+                if isinstance(item, Volume) and item.kind_of == 'use':
+                    # The game's reach is round: scripts check the box (scaled as built).
+                    out[-1]['size'] = [round(abs(item.size[i] * placed[2][i]), 2) for i in range(3)]
                 if isinstance(item, Prefab) and not item.is_game:
                     # It has no entity of its own: where it stands and faces, for teleports.
                     out[-1]['place'] = {'position': [round(v, 2) for v in placed[0]],
