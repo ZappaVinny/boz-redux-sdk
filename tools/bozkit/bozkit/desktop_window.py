@@ -45,7 +45,6 @@ def _sdk_version() -> str:
 SDK_VERSION = _sdk_version()
 MISSING_DATA = ('Game data not installed. Open the client launcher → Game files → Install, then '
                 'Download. Maps can\'t be built without it; script-only projects still work.')
-COMING = 'Coming in a later SDK update'
 
 
 def heading(text: str, size: int = 18) -> QLabel:
@@ -71,11 +70,6 @@ def button(text: str, callback=None, tooltip: str = '', enabled: bool = True,
     if tooltip:
         widget.setToolTip(tooltip)
     widget.setEnabled(enabled)
-    return widget
-
-
-def coming(text: str) -> QPushButton:
-    widget = button(text, tooltip=COMING, enabled=False)
     return widget
 
 
@@ -666,7 +660,10 @@ class ProjectPage(QWidget):
                                   '(tests/*.lua; a smoke test when there are none) in the game '
                                   'without a window, on every client build, and opens the report')
         widgets.insert(-1 if project.kind == 'map' else len(widgets), self.test_button)
-        widgets.append(coming('Export…'))
+        self.export_button = button('Export…', self.export,
+                                    'Builds the mod and saves it as a .zip that players install '
+                                    'from the launcher\'s MODS tab')
+        widgets.append(self.export_button)
         for widget in widgets:
             self.actions.addWidget(widget)
         self.actions.addStretch(1)
@@ -740,6 +737,34 @@ class ProjectPage(QWidget):
             open_path(page)
         else:
             QMessageBox.warning(self, 'Run tests', summary)
+
+    def export(self) -> None:
+        if getattr(self, 'export_worker', None) and self.export_worker.isRunning():
+            return
+        default = self.project.root / 'build' / f'{self.project.mod.id}-{self.project.mod.version}.zip'
+        target, _ = QFileDialog.getSaveFileName(self, 'Export', str(default), 'Mod (*.zip)')
+        if not target:
+            return
+        if not target.lower().endswith('.zip'):
+            target += '.zip'
+        self.export_worker = ExportWorker(self.project, self.main.settings.client, target)
+        self.export_worker.done.connect(self.export_done)
+        self.export_button.setEnabled(False)
+        self.export_button.setText('Exporting…')
+        self.main.statusBar().showMessage('Export: building…')
+        self.export_worker.start()
+
+    def export_done(self, archive: str, error: str, warnings: list) -> None:
+        self.export_button.setEnabled(True)
+        self.export_button.setText('Export…')
+        if error:
+            self.main.statusBar().clearMessage()
+            QMessageBox.warning(self, 'Export', error)
+            return
+        self.main.statusBar().showMessage(f'Exported {archive}', 15000)
+        if warnings:
+            QMessageBox.information(self, 'Build warnings', '\n'.join(warnings))
+        open_path(Path(archive).parent)
 
     def save(self) -> None:
         try:
@@ -893,6 +918,27 @@ class TestWorker(QThread):
             return
         passed = sum(result.passed for result in results)
         self.done.emit(f'{passed} of {len(results)} passed', str(page))
+
+
+class ExportWorker(QThread):
+    """bozkit package for one project, off the UI thread."""
+    done = Signal(str, str, list)  # archive, error ('' on success), build warnings
+
+    def __init__(self, project, client: str, target: str) -> None:
+        super().__init__()
+        self.project = project
+        self.client = client
+        self.target = target
+
+    def run(self) -> None:
+        from . import library
+        try:
+            game = library.open_game(self.client or None) if self.project.kind == 'map' else None
+            archive, report = sdk_project.package_project(self.project, self.target, game=game)
+        except Exception as exc:  # shown to the user; nothing else depends on it
+            self.done.emit('', f'{type(exc).__name__}: {exc}', [])
+            return
+        self.done.emit(str(archive), '', list(report['warnings']))
 
 
 class LibraryWorker(QThread):

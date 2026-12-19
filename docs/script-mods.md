@@ -349,6 +349,9 @@ bozkit install my-mod --client path/to/boz-redux
 
 ### Share a mod
 
+In the SDK app, open the project and press **Export…**: it builds the mod and saves the `.zip`.
+With the command line:
+
 ```bash
 bozkit package my-mod
 ```

@@ -374,8 +374,8 @@ The project list, with search and sorting. A **project** is the source of one mo
   own Build & Run with start options (unlimited health or points, starting points).
 - **Run tests** builds the project and runs its tests in the game, then opens the report. See
   [Testing your mod](testing.md).
-- **Export…** is planned and greyed out for now. To share a map, zip its folder from the client's
-  `mods/` ([Share it](first-full-map.md#11-share-it)), or use `bozkit package`.
+- **Export…** builds the mod and saves it as a `.zip` to share (it suggests the project's
+  `build/` folder), then shows the folder. See [Share it](first-full-map.md#11-share-it).
 - The game's log, filtered to your mod and to errors.
 
 ### Client

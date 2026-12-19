@@ -135,18 +135,15 @@ Build & Run once more to put them into the mod.
 
 ## 11. Share it
 
-Your map is a mod in the client, in a folder named after the project, `first_map`, inside the
-client folder's `mods/`. To share it:
-
-1. Build & Run once, so the mod in `mods/first_map` is up to date.
-2. Make a `.zip` of that `first_map` folder (right-click it → **Compress** or **Send to →
-   Compressed (zipped) folder**).
-3. Send the `.zip`. Players install it in the launcher's **MODS** tab with **Install a mod
+1. In the SDK app, open your project and press **Export…**. Pick where to save the `.zip` (it
+   suggests the project's `build/` folder). The SDK builds your map and shows the folder when
+   the `.zip` is ready.
+2. Send the `.zip`. Players install it in the launcher's **MODS** tab with **Install a mod
    (.zip)...**, or by dragging it onto the launcher, on PC and Android. Your map then has a card
    on their **PLAY** screen.
 
-With the command line, `bozkit package` makes the same `.zip` from the project
-([Share a mod](script-mods.md#share-a-mod)).
+Don't zip the project folder itself: it is your source, and the game can't load it. With the
+command line, `bozkit package` makes the same `.zip` ([Share a mod](script-mods.md#share-a-mod)).
 
 ## Where next
 
