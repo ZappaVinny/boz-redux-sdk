@@ -167,7 +167,7 @@ Available: Kino der Toten match (teleporters).
 
 ### CLighthouse
 
-Available: Shi No Numa / map with a lighthouse.
+Available: Call of the Dead match (lighthouse).
 
 | Command | Arguments | Notes | Status |
 | --- | --- | --- | --- |

@@ -370,7 +370,7 @@ COMMAND_CONTEXT = {
     "CWaveManager": "Zombies match (rounds)", "CPlayerController": "Zombies match (player)",
     "CPlayerWeapon": "Zombies match (player weapon)", "CPerkManager": "Zombies match (perks)",
     "CSpawnManager": "Zombies match (spawning)", "CTeleportManager": "Kino der Toten match (teleporters)",
-    "CLighthouse": "Shi No Numa / map with a lighthouse", "CRocketLauncher": "Ascension match (rocket)",
+    "CLighthouse": "Call of the Dead match (lighthouse)", "CRocketLauncher": "Ascension match (rocket)",
     "CTutorialManager": "tutorial", "CVFXManager": "Zombies match (effects)", "CWorld": "match (world)",
     "CIwFreeCameraController": "free camera active", "CIwCircleCameraController": "circle camera active",
 }
