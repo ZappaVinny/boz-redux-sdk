@@ -249,7 +249,7 @@ function weapons.swap()
 end
 
 local always_switch, switch_hooked = {}, false
-local SWAP_REQUEST = 0x42   -- CInputManager: the swap waiting for the gun's animation
+local SWAP_REQUEST = core.offset("CInputManager", "swapRequest")
 
 --- Weapons the switch key always swaps away from (the Weapons tab's "Can always switch":
 --- entries {name, always_switch}); also weapons.set_always_switch(name, on) during a match.

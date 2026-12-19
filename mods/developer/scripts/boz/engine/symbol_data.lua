@@ -1125,7 +1125,7 @@ return {
         ["CGame"] = {nameBase = 0xd4, nameNext = 0xd8},
         ["CGameNetwork"] = {subject = 0x10, room = 0x24, isHost = 0x54, hostReady = 0x55, multiplayerAvailable = 0x88, wifiAvailable = 0x89, sessionAvailable = 0x1e2, _size = 0x240},
         ["CHealth"] = {maxHealth = 0x44, health = 0x48},
-        ["CInputManager"] = {subject = 0x20},
+        ["CInputManager"] = {subject = 0x20, swapRequest = 0x42},
         ["CIsASMAnimator"] = {instance = 0x30, layer = 0x80},
         ["CIsAnimState"] = {hash = 0x4, anim = 0xc, index = 0x1c},
         ["CIsAnimStateMachine"] = {hash = 0x4, states = 0x10, stateCount = 0x14, defaultState = 0x40},
