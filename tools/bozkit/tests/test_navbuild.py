@@ -210,6 +210,7 @@ class ZombieJumpBuildTests(unittest.TestCase):
         self.assertEqual(world_compile.unattached_jumps(built, [floating]), [user])
 
 
+@unittest.skipIf(HELPER is None, 'tools/navmesh is not built')
 class DropdownBuildTests(unittest.TestCase):
     # A low floor in the first tile, a floor 3 m up in the second, its edge facing -x.
     VERTICES = [(0.0, 0.0, 0.0), (TILE, 0.0, 0.0), (TILE, 0.0, TILE), (0.0, 0.0, TILE),
