@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Packages an SDK release: the source with the gamedef submodule, the prebuilt editor
 # (build/suite, from tools/build_suite.py) and the navmesh helpers for Linux and Windows
-# (tools/navmesh/build/boz-navmesh and boz-navmesh.exe). Build those first.
+# (tools/navmesh/build/boz-navmesh and boz-navmesh.exe), and files.txt listing them for SDK
+# updates. Build the editor and helpers first.
 # Usage: tools/package_release.sh VERSION   -> build/release/BOZ-Redux-SDK-VERSION.zip
 set -euo pipefail
 version="${1:?usage: package_release.sh VERSION}"
@@ -22,6 +23,8 @@ cp "$here/tools/navmesh/build/boz-navmesh" "$here/tools/navmesh/build/boz-navmes
    "$stage/tools/navmesh/build/"
 mkdir -p "$stage/build"
 cp -a "$here/build/suite" "$stage/build/suite"
+# files.txt: what the release owns, so an SDK update replaces exactly these (bozkit.sdk_update).
+PYTHONPATH="$here/tools/bozkit" python3 -c 'import sys; from bozkit.sdk_update import write_list; write_list(sys.argv[1])' "$stage"
 python3 -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2], sys.argv[3])' \
   "$out/$name" "$out" "$name"
 echo "$out/$name.zip"

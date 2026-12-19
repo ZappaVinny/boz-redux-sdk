@@ -60,6 +60,7 @@ class Settings:
     projects_dir: str = ''
     projects: list[ProjectEntry] = field(default_factory=list)
     blender: str = ''        # the editor's Blender; empty: the SDK's own, else blender on PATH
+    check_updates: bool = True   # the SDK app asks GitHub for a newer SDK when it starts
 
     @classmethod
     def load(cls) -> 'Settings':
@@ -70,13 +71,14 @@ class Settings:
         entries = [ProjectEntry(Path(item['path']), float(item.get('last_opened', 0)))
                    for item in data.get('projects', []) if isinstance(item, dict) and item.get('path')]
         return cls(str(data.get('client', '')), str(data.get('author', '')),
-                   str(data.get('projects_dir', '')), entries, str(data.get('blender', '')))
+                   str(data.get('projects_dir', '')), entries, str(data.get('blender', '')),
+                   data.get('check_updates', True) is not False)
 
     def save(self) -> None:
         folder = data_dir()
         folder.mkdir(parents=True, exist_ok=True)
         data = {'client': self.client, 'author': self.author, 'projects_dir': self.projects_dir,
-                'blender': self.blender,
+                'blender': self.blender, 'check_updates': self.check_updates,
                 'projects': [{'path': str(entry.path), 'last_opened': entry.last_opened}
                              for entry in self.projects]}
         temporary = folder / (SETTINGS_FILE + '.tmp')

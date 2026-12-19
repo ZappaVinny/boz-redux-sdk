@@ -407,6 +407,29 @@ The guides and references, and the Developer mod as an example to read.
 Your client folder, where new projects go, the default author, the editor's Blender (by default
 the SDK's own, else `blender` on your `PATH`) and **Rebuild library**.
 
+### Updates
+
+The SDK app updates itself, like the client's launcher. When it starts, it asks GitHub whether a
+newer SDK is out. If one is, a line at the top of the app says so:
+
+1. Click **What's new** to read the release notes, or **Later** to hide the line for now.
+2. Save your map and close the editor.
+3. Click **Update now**. The app downloads the new SDK, checks it isn't damaged, and puts it in
+   place.
+4. Click **Restart now**.
+
+Your projects, settings and asset library stay as they are. The update only replaces the SDK's
+own files: anything you added to the SDK folder yourself, such as a Blender in `blender/`, is
+left alone. If anything goes wrong, the old SDK is put back.
+
+To turn the check off, untick **Settings → Updates → Check when the SDK starts**. **Check now**
+checks at any time.
+
+- **Linux:** if a new SDK needs other Python packages, the app tells you to run
+  `python3 -m pip install -e '.[desktop]'` in the SDK folder again.
+- **From Git:** a Git checkout can't update itself, so the line offers the download page. Use
+  `git pull` instead.
+
 ### Where the app keeps its data
 
 Settings, the project list and the asset library live in the SDK data folder:

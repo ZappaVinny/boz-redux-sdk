@@ -12,6 +12,9 @@ __pycache__/
 dist/
 build/
 tools/navmesh/build-windows/
+# What an SDK update leaves behind, and a release folder's own file list (bozkit.sdk_update)
+/update/
+/files.txt
 
 # Private notes (design history, RE notebooks, assistant workflow)
 docs/internal/

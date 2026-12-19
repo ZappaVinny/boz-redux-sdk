@@ -23,20 +23,23 @@ from . import desktop_style as style
 from . import library as asset_library
 from . import maps
 from . import project as sdk_project
-from . import sdkhome
+from . import sdk_update, sdkhome
 
 APP_NAME = 'BOZ Redux SDK'
 
 
 def _sdk_version() -> str:
+    # The SDK folder's own pyproject first: after an update, an editable install's metadata still
+    # names the version it was installed at.
+    manifest = sdkhome.sdk_root() / 'pyproject.toml'
+    try:
+        return tomllib.loads(manifest.read_text(encoding='utf-8'))['project']['version']
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        pass
     try:
         return importlib.metadata.version('boz-redux-sdk')
     except importlib.metadata.PackageNotFoundError:
-        manifest = sdkhome.sdk_root() / 'pyproject.toml'
-        try:
-            return tomllib.loads(manifest.read_text(encoding='utf-8'))['project']['version']
-        except (OSError, KeyError, tomllib.TOMLDecodeError):
-            return ''
+        return ''
 
 
 SDK_VERSION = _sdk_version()
@@ -914,6 +917,31 @@ class LibraryWorker(QThread):
         self.done.emit('')
 
 
+class UpdateWorker(QThread):
+    """Asks GitHub for a newer SDK (release=None), or downloads and puts one in place."""
+    progressed = Signal(float)
+    done = Signal(object, str, str)   # the newer release or None, error, note after an install
+
+    def __init__(self, release: sdk_update.Release | None = None) -> None:
+        super().__init__()
+        self.release = release
+        self.stop = False
+
+    def run(self) -> None:
+        try:
+            if self.release is None:
+                found = sdk_update.newer_release(sdk_update.fetch_releases(), SDK_VERSION)
+                self.done.emit(found, '', '')
+            else:
+                note = sdk_update.install(self.release, sdkhome.sdk_root(),
+                                          self.progressed.emit, lambda: self.stop)
+                self.done.emit(self.release, '', note)
+        except sdk_update.UpdateError as exc:
+            self.done.emit(self.release, str(exc), '')
+        except Exception as exc:  # report anything; a failed install puts the old files back
+            self.done.emit(self.release, f'{type(exc).__name__}: {exc}', '')
+
+
 class LibraryPage(QWidget):
     def __init__(self, window) -> None:
         super().__init__()
@@ -1200,6 +1228,15 @@ class SettingsPage(QWidget):
         self.rebuild = button('Rebuild library', window.build_library)
         library_row.addWidget(self.rebuild)
         form.addRow('Asset library', library_row)
+        updates = QHBoxLayout()
+        self.check_updates = QCheckBox('Check when the SDK starts')
+        self.check_updates.toggled.connect(self.save)
+        updates.addWidget(self.check_updates, 1)
+        self.check_now = button('Check now', lambda: window.check_updates(asked=True))
+        updates.addWidget(self.check_now)
+        form.addRow('Updates', updates)
+        self.update_status = muted('')
+        form.addRow('', self.update_status)
         layout.addLayout(form)
         layout.addStretch(1)
 
@@ -1211,6 +1248,11 @@ class SettingsPage(QWidget):
         self.projects.setText(str(settings.projects_folder()))
         self.author.setText(settings.author)
         self.blender.setText(settings.blender)
+        self.check_updates.blockSignals(True)
+        self.check_updates.setChecked(settings.check_updates)
+        self.check_updates.blockSignals(False)
+        self.check_now.setEnabled(self.main.update_worker is None)
+        self.update_status.setText(self.main.update_text)
 
     def browse_projects(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, 'Where new projects go',
@@ -1229,6 +1271,7 @@ class SettingsPage(QWidget):
         self.main.settings.projects_dir = self.projects.text().strip()
         self.main.settings.author = self.author.text().strip()
         self.main.settings.blender = self.blender.text().strip()
+        self.main.settings.check_updates = self.check_updates.isChecked()
         self.main.settings.save()
 
 
@@ -1245,6 +1288,10 @@ class Window(QMainWindow):
         self.settings = sdkhome.Settings.load()
         self.client_status: sdkhome.ClientStatus | None = None
         self.library_worker = None
+        self.update_worker: UpdateWorker | None = None
+        self.update_release: sdk_update.Release | None = None
+        self.update_asked = False
+        self.update_text = f'This is SDK {SDK_VERSION}.'
         central = QWidget()
         outer = QHBoxLayout(central)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1289,6 +1336,7 @@ class Window(QMainWindow):
         content = QWidget()
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(26, 20, 26, 14)
+        content_layout.addWidget(self.update_banner())
         content_layout.addWidget(self.stack)
         outer.addWidget(content, 1)
         self.setCentralWidget(central)
@@ -1300,11 +1348,149 @@ class Window(QMainWindow):
         self.statusBar().addPermanentWidget(self.status_progress)
 
     def start(self) -> None:
+        sdk_update.finish_update(sdkhome.sdk_root())   # what the last update left behind
         if self.settings.first_run:
             self.choose_client(first_run=True)
         self.refresh_all()
         self.nav.setCurrentRow(0)
         self.build_library_if_needed()
+        if self.settings.check_updates:
+            self.check_updates()
+
+    # SDK updates (bozkit.sdk_update)
+
+    def update_banner(self) -> QFrame:
+        self.banner = QFrame()
+        self.banner.setObjectName('update')
+        row = QHBoxLayout(self.banner)
+        row.setContentsMargins(14, 8, 8, 8)
+        self.banner_text = QLabel()
+        self.banner_text.setWordWrap(True)
+        row.addWidget(self.banner_text, 1)
+        self.banner_notes = button('What\'s new', self.open_release_page)
+        self.banner_update = button('Update now', self.install_update, primary=True)
+        self.banner_later = button('Later', self.banner_hide)
+        for widget in (self.banner_notes, self.banner_update, self.banner_later):
+            row.addWidget(widget)
+        self.banner.hide()
+        return self.banner
+
+    def banner_hide(self) -> None:
+        self.banner.hide()
+
+    def open_release_page(self) -> None:
+        page = self.update_release.page if self.update_release else sdk_update.PAGE
+        QDesktopServices.openUrl(QUrl(page))
+
+    def check_updates(self, asked: bool = False) -> None:
+        if self.update_worker is not None:
+            return
+        self.update_asked = asked
+        self.update_text = 'Checking for updates…'
+        worker = self.update_worker = UpdateWorker()
+        worker.done.connect(self.update_checked)
+        worker.start()
+        self.settings_page.refresh()
+
+    def update_checked(self, release, error: str, _note: str) -> None:
+        self.update_worker.wait()
+        self.update_worker = None
+        if error:
+            self.update_text = f'Could not check for updates: {error}'
+        elif release is None:
+            self.update_text = f'SDK {SDK_VERSION} is the newest.'
+        else:
+            self.update_release = release
+            self.update_text = f'SDK {release.version} is out (this is {SDK_VERSION}).'
+            self.show_update(release)
+        if error and self.update_asked:
+            self.statusBar().showMessage(self.update_text, 10000)
+        self.settings_page.refresh()
+
+    def show_update(self, release: sdk_update.Release) -> None:
+        if sdk_update.updatable(sdkhome.sdk_root()):
+            self.banner_text.setText(f'<b>SDK {html.escape(release.version)} is out.</b> '
+                                     f'You have {html.escape(SDK_VERSION)}.')
+            self.banner_update.setText('Update now')
+            self.banner_update.clicked.disconnect()
+            self.banner_update.clicked.connect(self.install_update)
+        else:   # a Git checkout: pull instead, or download the release
+            self.banner_text.setText(f'<b>SDK {html.escape(release.version)} is out.</b> This '
+                                     'SDK isn\'t an unpacked release, so it can\'t update itself.')
+            self.banner_update.setText('Download page')
+            self.banner_update.clicked.disconnect()
+            self.banner_update.clicked.connect(self.open_release_page)
+        self.banner_update.setEnabled(True)
+        self.banner_later.setEnabled(True)
+        self.banner.show()
+
+    def install_update(self) -> None:
+        release = self.update_release
+        if release is None or self.update_worker is not None:
+            return
+        answer = QMessageBox.question(
+            self, 'Update the SDK',
+            f'Update the SDK from {SDK_VERSION} to {release.version}?\n\n'
+            'Save and close the editor first. Your projects, settings and asset library stay as '
+            'they are. The SDK app restarts when the update is in place.')
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if self.library_worker is not None:
+            QMessageBox.information(self, 'Update the SDK',
+                                    'Wait until the asset library is built, then update.')
+            return
+        worker = self.update_worker = UpdateWorker(release)
+        worker.progressed.connect(self.update_progress)
+        worker.done.connect(self.update_installed)
+        self.banner_update.setEnabled(False)
+        self.banner_later.setEnabled(False)
+        self.banner_text.setText(f'Downloading SDK {html.escape(release.version)}…')
+        self.status_progress.setValue(0)
+        self.status_progress.show()
+        worker.start()
+        self.settings_page.refresh()
+
+    def update_progress(self, fraction: float) -> None:
+        self.status_progress.setValue(int(fraction * 1000))
+        self.statusBar().showMessage(f'Downloading the SDK update: {int(fraction * 100)}%')
+
+    def update_installed(self, release, error: str, note: str) -> None:
+        self.update_worker.wait()
+        self.update_worker = None
+        self.status_progress.hide()
+        self.statusBar().clearMessage()
+        if error:
+            self.update_text = f'The update failed: {error}'
+            self.show_update(release)
+            self.settings_page.refresh()
+            if error != 'cancelled':
+                QMessageBox.warning(self, 'Update the SDK', f'The update failed:\n{error}\n\n'
+                                    'The SDK is unchanged.')
+            return
+        self.update_text = f'Updated to SDK {release.version}. Restart the SDK app to use it.'
+        self.banner_text.setText(f'<b>Updated to SDK {html.escape(release.version)}.</b> '
+                                 'Restart the SDK app to use it.')
+        self.banner_notes.hide()
+        self.banner_update.setText('Restart now')
+        self.banner_update.clicked.disconnect()
+        self.banner_update.clicked.connect(self.restart)
+        self.banner_update.setEnabled(True)
+        self.banner_later.setEnabled(True)
+        self.settings_page.refresh()
+        if note:
+            QMessageBox.information(self, 'Update the SDK', note)
+
+    def restart(self) -> None:
+        import os
+        import subprocess
+        from PySide6.QtWidgets import QApplication
+        try:
+            subprocess.Popen(sdk_update.restart_command(), cwd=os.getcwd())
+        except OSError as exc:
+            QMessageBox.warning(self, 'Restart', f'Start the SDK app again yourself ({exc}).')
+            return
+        self.close()
+        QApplication.quit()
 
     def build_library_if_needed(self) -> None:
         status = self.client_status
@@ -1363,6 +1549,9 @@ class Window(QMainWindow):
         if self.library_worker is not None:
             self.library_worker.stop = True
             self.library_worker.wait()
+        if self.update_worker is not None:
+            self.update_worker.stop = True
+            self.update_worker.wait()
         super().closeEvent(event)
 
     def nav_changed(self, row: int) -> None:

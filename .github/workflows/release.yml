@@ -2,8 +2,8 @@ name: Release
 
 # Builds the SDK packages: the Linux ZIP (source with the gamedef, the prebuilt editor and the
 # navmesh helpers, tools/package_release.sh) and the Windows ZIP (the same folder with boz-sdk.exe,
-# tools/build_exe.py). A v* tag publishes both as a GitHub release; a push to main keeps them as
-# workflow artifacts.
+# tools/build_exe.py), each with files.txt for SDK updates. A v* tag publishes both and their
+# SHA256SUMS as a GitHub release; a push to main keeps them as workflow artifacts.
 on:
   push:
     branches: [main]
@@ -101,6 +101,7 @@ jobs:
       - name: Package
         run: |
           cp -r build/exe/boz-sdk/. "build/release/$NAME/"
+          python -c 'import sys; from bozkit.sdk_update import write_list; write_list(sys.argv[1])' "build/release/$NAME"
           python -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2], sys.argv[3])' \
             "build/release/$NAME-windows" build/release "$NAME"
       - name: The exe finds the SDK's files
@@ -124,5 +125,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" artifacts/*.zip \
+          (cd artifacts && sha256sum *.zip > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" artifacts/*.zip artifacts/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --title "BOZ Redux SDK $GITHUB_REF_NAME" --generate-notes

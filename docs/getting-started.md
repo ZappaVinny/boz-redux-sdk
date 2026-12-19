@@ -58,6 +58,9 @@ projects, and read or edit game files. The install above adds it on Linux; leave
 you only want the command line. On Windows, `boz-sdk.exe` doesn't need it. To use it there, install
 Python 3.11 or newer and run `python -m pip install -e .` in the unzipped folder.
 
+From then on, the SDK app updates itself: when a new SDK is out, it offers **Update now**
+([Updates](sdk-reference.md#updates)).
+
 To work on the SDK itself, see [Working from Git](contributing.md#working-from-git).
 
 ### 3. The map editor (maps only)

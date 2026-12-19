@@ -33,6 +33,8 @@ QMainWindow, QDialog, QStackedWidget > QWidget {{ background: {BLACK}; }}
 QWidget#sidebar {{ background: {PANEL}; border-right: 1px solid {LINE}; }}
 QLabel#version {{ color: {GREY}; font-size: 9pt; }}
 QLabel#muted {{ color: {GREY}; }}
+QFrame#update {{ background: {RAISED}; border: 1px solid {LINE}; border-left: 3px solid {RED};
+    border-radius: 4px; }}
 QLabel#heading {{ font-family: "{HEADING_FAMILY}"; font-weight: 700; font-size: 21pt;
     letter-spacing: 1px; }}
 QLabel#subheading {{ font-family: "{HEADING_FAMILY}"; font-weight: 700; font-size: 13.5pt;
