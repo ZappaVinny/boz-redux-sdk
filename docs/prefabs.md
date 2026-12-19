@@ -40,6 +40,53 @@ With the prefab selected, click **Save as new prefab**. It now shows in the asse
 **My prefabs**, and dropping it places an independent copy. **Project → Prefab library** deletes
 prefabs from the library.
 
+## Lua in five minutes
+
+Scripts are written in **Lua**, a small language made for this kind of job. If you've never
+written code, this is all you need for the examples on these pages.
+
+```lua
+-- Two dashes start a comment: Lua skips the rest of the line.
+
+local points = 500                 -- a variable: a name for a value
+local name = "Skull"               -- text goes in quotes
+local found = false                -- true or false
+
+points = points + 100              -- maths: + - * /, and // to round down
+local text = "Found " .. name      -- .. joins text: "Found Skull"
+
+if points > 1000 then              -- if ... then ... end
+    log("rich")
+elseif points == 600 then          -- == compares, ~= means "not equal"
+    log("exactly 600")
+else
+    log("not yet")
+end
+
+local list = {"mp40", "ray_gun"}   -- a list in braces
+for _, weapon in ipairs(list) do   -- go through a list, one item at a time
+    log(weapon)
+end
+
+local spot = {x = 0, y = 100, z = 0}   -- a table with named fields
+log(spot.x)                            -- read a field with a dot
+
+local function double(n)           -- a function: a piece of code with a name
+    return n * 2
+end
+log(double(21))                    -- 42
+```
+
+- **`local`** makes a variable that belongs to this script. Use it every time you make one.
+- **`nil`** means "nothing". Reading something that doesn't exist gives `nil`, and calling a
+  method on `nil` is the most common error ("attempt to index a nil value").
+- **`log(...)`** writes to the log, so you can see what your script is doing.
+- **The colon:** `player:give_points(500)` calls a method of `player`. The colon passes the object
+  along; a dot (`player.give_points(500)`) would not, and is a common mistake.
+
+That's enough to read every example here. For more, the official
+[Programming in Lua](https://www.lua.org/pil/contents.html) is free online.
+
 ## Your first script
 
 Select the prefab. In the **Script** box of the **Game** panel, click **New**. Keep the name `Skull`,
@@ -189,82 +236,25 @@ end
 return Vault
 ```
 
-### Who it is
+The most used:
 
 | You write | What you get |
 | --- | --- |
 | `self.name` | Its name in the editor. A part is `"Prefab.Part"`. Copies each have their own. |
-| `self.kind` | `"model"`, `"volume"` or `"prefab"` (and `"zone"` or `"sector"` for those) |
-| `self:class_name()` | The name of its class, like `"Skull"` or `"Perk"` |
-| `self:is_a(boz.Door)` | True when it is that class, or extends it |
-| `self:part_name()` | Its name inside its prefab, like `"Door"`, or nil |
-| `self:parent()` | The prefab it is part of, or nil |
-
-### Where it is
-
-| You write | What you get |
-| --- | --- |
-| `self:position()` | `{x, y, z}` in centimetres, y up. For a prefab, the middle of its parts. |
-| `self:rotation()` | `{x, y, z, w}`, a quaternion |
-| `self:near(target, distance)` | True when within `distance` cm of a position or object |
-| `self:exists()` | True while it is in the running level |
-
-### Its In the game box
-
-Each switch in the editor can be read and changed.
-
-| Switch | Read it | Change it |
-| --- | --- | --- |
-| **Visible** | `self:visible()` | `self:show()`, `self:hide()`, `self:set_visible(on)` |
-| **Walking** | `self:blocks_walking()` | `self:set_blocks_walking(on)` |
-| **Stops bullets** | `self:stops_bullets()` | `self:set_stops_bullets(on)` |
-
-A hidden object reads false for the last two, because it stops nothing. A prefab reads true if any
-of its parts does. These two are only reliable on objects a script can reach: ones with a script,
-or with **Scripts can switch it** on.
-
-### Its settings and links
-
-| You write | What you get |
-| --- | --- |
 | `self.settings.name` | A value from the **Settings** box. Writing it changes it. |
-| `pairs(self.settings)` | Every setting, to loop over |
-| `self:links("name")` | The objects it links to, as a list |
-| `self:linked_from("name")` | The objects that link to it, as a list |
+| `self:position()` | `{x, y, z}` in centimetres, y up. For a prefab, the middle of its parts. |
+| `self:show()`, `self:hide()` | Shows or hides it. Hidden, it blocks nothing and its volumes stop working. |
+| `self:set_blocks_walking(on)`, `self:set_stops_bullets(on)` | The other switches of its **In the game** box |
+| `self:part("Door")`, `self:parts()` | One of its parts, or all of them |
+| `self:links("name")` | The objects it links to, as a list ([Links](#links)) |
+| `self:on("hit", fn)`, `self:send("name", data)` | Listening and sending ([Talking between objects](#talking-between-objects)) |
 
-`"name"` is your own `---@link`, or one of the game's:
+Everything else (classes, rotation, moving, animations) is in the
+[Scripting reference](scripting.md#objects). Each game prefab adds its own methods on
+[Game prefabs](game-prefabs.md).
 
-| Link | In the editor | On |
-| --- | --- | --- |
-| `"power"` | **Power switch** | Anything that needs power |
-| `"traps"` | **Traps** | Trap switches |
-| `"siblings"` | **Opens with** | Doors and debris |
-| `"spawns"` | **Window spawns** | Barricades |
-
-```lua
-local trap = boz.get("Lobby_Trap")
-for _, switch in ipairs(trap:linked_from("traps")) do
-    log(switch.name .. " runs this trap")
-end
-```
-
-### Its parts
-
-| You write | What you get |
-| --- | --- |
-| `self:part("Door")` | One part, as its class |
-| `self:parts()` | A list of `{name =, object =}` |
-
-### Listening and sending
-
-| You write | What it does |
-| --- | --- |
-| `self:on("hit", fn)` | Calls `fn(object, ...)` when the event happens to it |
-| `self:send("name", data)` | The same as `boz.send` |
-
-Volumes have [their own values](#reading-and-changing-a-volume), and each game prefab adds its
-methods on [Game prefabs](game-prefabs.md). There's no way to move or turn an object from a script
-yet.
+An object only changes during play if a script can reach it: one with a script, or one a script
+names ([Doing things](#doing-things)). On anything else, `show` and `hide` do nothing.
 
 ## Hooks
 
@@ -274,8 +264,8 @@ These are the hooks a prefab has. You only write the ones you need.
 | --- | --- | --- |
 | `start()` | The level starts | Nothing |
 | `on_use(player, volume)` | A player presses use | A **Use** volume |
-| `usable(player, volume)` | Before a use costs anything: return false to refuse it | A **Use** volume |
-| `on_hit(player, volume)` | Something is shot | A **Hit** volume |
+| `usable(player, volume)` | Before a use costs anything, or a shot counts: return false to refuse it | A **Use** or **Hit** volume |
+| `on_hit(player, volume)` | It's shot, blown up or hit by a projectile | A **Hit** volume |
 | `on_enter(who, volume)` | Someone walks in | A **Trigger** volume |
 | `on_exit(who, volume)` | Someone walks out | A **Trigger** volume |
 | `on_event(name, data)` | A game event, or a `boz.send` | Nothing |
@@ -331,6 +321,10 @@ Runs before a use takes the volume's **Cost**. Return `false` and a reason to re
 is paid, `on_use` doesn't run, and the prompt shows the reason instead of the cost. Use it for
 anything that is sometimes not ready, so players never pay for nothing.
 
+When two Use volumes are close together, the game offers the nearest one. If that one refuses (or
+is hidden), the prompt goes to the nearest one that can be used, so a refused volume never blocks
+its neighbour.
+
 ```lua
 local Shrine = boz.Prefab:extend("Shrine")
 
@@ -344,9 +338,27 @@ end
 return Shrine
 ```
 
+`usable` is asked about shots too. If the prefab has a **Hit** volume, returning `false` also
+ignores shots at it, and `on_hit` doesn't run. `volume` says which part is asking, so a prefab can
+take shots and refuse uses (or the other way round):
+
+```lua
+function Shrine:usable(player, volume)
+    if volume == "Target" then
+        return true                      -- shots always count
+    end
+    if self._used_this_round then
+        return false, "Come back next round"
+    end
+    return true
+end
+```
+
 ### on_hit
 
-Runs when a **Hit** volume is shot.
+Runs when a **Hit** volume is shot, caught in an explosion (a grenade, say), or hit by a
+projectile (the Ray Gun, an upgraded pistol) that lands within 1 m of the volume's middle. One shot
+counts once, even if it hits several times.
 
 ```lua
 local Target = boz.Prefab:extend("Target")
@@ -441,18 +453,9 @@ A hidden volume does nothing. So `self:hide()` on a prefab also switches off its
 ### Reading and changing a volume
 
 A volume is a `boz.Volume`. It has everything in [What every object has](#what-every-object-has),
-and every setting from the editor:
-
-| You write | What you get |
-| --- | --- |
-| `volume:type()` | `"trigger"`, `"hit"` or `"use"` |
-| `volume:set_off_by()` | `"players"`, `"zombies"` or `"anyone"` |
-| `volume:once()` | True when **Only once** is on |
-| `volume:used()` | True once it has fired |
-| `volume:prompt()`, `volume:set_prompt(text)` | The **Prompt** |
-| `volume:cost()`, `volume:set_cost(points)` | The **Cost** |
-
-A new prompt shows the next time a player reaches the volume.
+and reads and changes its editor settings: `prompt()` / `set_prompt(text)`, `cost()` /
+`set_cost(points)`, and the rest in the [Scripting reference](scripting.md#volumes). A new prompt
+shows the next time a player reaches the volume.
 
 ```lua
 local Shrine = boz.Prefab:extend("Shrine")
@@ -576,7 +579,26 @@ your link. Click **+** to search, or select objects and use **Link selected**. *
 local target = self:links("target")[1]
 ```
 
-The kind limits what can be linked:
+The game prefabs have links of their own, which scripts read the same way:
+
+| Link | In the editor | On |
+| --- | --- | --- |
+| `"power"` | **Power switch** | Anything that needs power |
+| `"traps"` | **Traps** | Trap switches |
+| `"siblings"` | **Opens with** | Doors and debris |
+| `"spawns"` | **Window spawns** | Window barricades |
+| `"zones"` | **Opens zones** | Doors, debris and dropdowns |
+| `"zone"` | **Zone** | Zombie spawns |
+| `"destination"`, `"stop_over"` | **Destination**, **Stop over at** | Teleporters |
+
+```lua
+local trap = boz.get("Lobby_Trap")
+for _, switch in ipairs(trap:linked_from("traps")) do
+    log(switch.name .. " runs this trap")
+end
+```
+
+The kind in a `---@link` line limits what can be linked:
 
 | Kind | Links to |
 | --- | --- |
@@ -607,12 +629,38 @@ doesn't break it.
 
 [What every object has](#what-every-object-has) lists the calls. A few things to know:
 
-An object only changes during play if a script can reach it. Objects with a script always can. For
-others, turn on **Scripts can switch it** in the **In the game** box. Without it the build bakes
-the object into the level, and `hide()` does nothing.
+An object only changes during play if a script can reach it. Objects with a script always can, and
+so can any object a script names: `boz.get("Name")`, a prefab's parts, a setting that holds its
+name, or a link to it. The build bakes everything else into the level, so big maps stay light.
+A name built from pieces (`"Light_" .. i`) works as long as the first part is written out.
 
 `set_blocks_walking` needs **Walking: Blocks** in the editor, because that is what reserves the
 gap in the walkable area.
+
+### Moving and turning
+
+Any object a script can reach can move. A prefab moves as one, with all its parts, and its
+collision and use prompts go with it.
+
+```lua
+local lift = boz.get("Lift")
+lift:move_by({x = 0, y = 300, z = 0}, {seconds = 4, done = function()
+    log("at the top")
+end})
+boz.get("Statue"):turn_by(90, {seconds = 2})
+```
+
+`move_to` moves it to a position or another object, `move_by` by an offset, `turn_to` and
+`turn_by` turn it about the vertical axis; the rest are in the
+[Scripting reference](scripting.md#objects).
+
+Options: `seconds` (glide over that time; without it, it jumps), `rotation` (turn while moving),
+`ride` (players standing on it ride along; on by default), `done(object)` (called when it
+arrives).
+
+Players on a gliding object ride with it and can look around, then stand where it stops. The
+walkable area can't move: an object that blocks walking opens its gap once it leaves its start and
+closes it when it's back.
 
 ### Timers
 
@@ -892,25 +940,80 @@ return Pad
 `player:teleport` stands the player on the target, facing the way it faces, with the game's
 teleport flash. With `via` it stops there first and holds the player and their view still for `seconds` (2).
 
+### A moving platform
+
+A floor that carries players up to a ledge and back, every ten seconds.
+
+**Build:** a floor model with **Walking: Walk on it**, at the bottom. Group it into a prefab named
+`Platform` with this script.
+
+```lua
+local Platform = boz.Prefab:extend("Platform")
+
+function Platform:start()
+    local up = true
+    boz.every(10, function()
+        self:move_by({x = 0, y = up and 400 or -400, z = 0}, {seconds = 4})
+        up = not up
+    end)
+end
+
+return Platform
+```
+
+### A lure
+
+A button that pulls every zombie to a generator for 15 seconds, and counts the hits it takes.
+
+**Build:** a **Lure point** volume named `Bait` next to the generator, with **When they get there:
+Attack it**, and a prefab with a **Use** volume (*Cost* 1000, prompt *Ring the bell*).
+
+```lua
+local Bell = boz.Prefab:extend("Bell")
+
+function Bell:start()
+    self.hits = 0
+    boz.get("Bait"):on("hit", function(lure, zombie)
+        self.hits = self.hits + 1
+    end)
+end
+
+function Bell:on_use(player)
+    boz.get("Bait"):start({seconds = 15})
+    player:message("They're coming for the generator")
+end
+
+return Bell
+```
+
+`boz.lure(position or object, options)` does the same anywhere without a Lure point. Only walking
+zombies come, and they stop about 4.5 m away. See [Lure points](editor.md#lure-points).
+
+### Winning the match
+
+Ends the match with a win when the player reaches the exit.
+
+**Build:** a **Trigger** volume named `Exit` (set off by Players), in a prefab with this script.
+
+```lua
+local Exit = boz.Prefab:extend("Exit")
+
+function Exit:on_enter(who)
+    boz.end_match({win = true})
+end
+
+return Exit
+```
+
+The game shows its own game over and results; scripts hear `match_ended` with `win = true`, so
+you can show your own message first.
+
 ## When something goes wrong
 
-**Nothing happens at all.** Open the editor's **Log** area or `boz-log.txt` in the client folder.
-A script error shows there with its line, and it never crashes the game. Add `log("here")` to see
-if a hook runs at all.
-
-| What you see | Why | Fix |
-| --- | --- | --- |
-| Log says the script must return a class | The last line is missing | End with `return Name` |
-| `attempt to index a nil value (local 'self')` | A dot where a colon goes | `function Skull:on_hit`, `self:hide()` |
-| A game prefab stopped working, or the log names `_handle` or `_piece` | The use wasn't handed back correctly | See [Handing it back to the game](game-prefabs.md#handing-it-back-to-the-game) |
-| `on_hit` never runs | The prefab has no **Hit** volume, the volume is too small, or a model in front of it takes the shot | Add or resize it. **Volumes** in the tool settings bar helps. |
-| `on_use` never runs | No **Use** volume, or the player can't afford its **Cost** | Check both |
-| `hide()` does nothing | The object has no script and **Scripts can switch it** is off | Turn it on |
-| A new setting isn't in the panel | The panel wasn't reloaded | Press **Reload** in the Script box |
-| `who:message` errors in `on_enter` | A zombie set it off | Check `who.zombie` first, or set **Set off by** to Players |
-| `boz.get` gives something that does nothing | The name is wrong | Names are the ones in the outliner; parts are `Prefab.Part` |
-
-The **Problems** panel checks the map before you build: **Project → Check for problems**.
+Open the editor's **Log** area (or `boz-log.txt` in the client folder): a script error shows there
+with the file and line, and the rest of your scripts keep running. Add `log("here")` to see whether
+a hook runs at all. [Troubleshooting](troubleshooting.md#script-errors) lists the common errors and
+their fixes.
 
 Next: [Game prefabs](game-prefabs.md) to change the game's own objects, or the
 [Events](events.md) table.

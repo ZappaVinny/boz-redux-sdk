@@ -9,7 +9,7 @@ Everything in a map is one of three things:
 | You place | What it is | Example |
 | --- | --- | --- |
 | **Model** | Something you can see | A wall, a floor, a statue |
-| **Volume** | An invisible box that notices things, or marks part of the map | A **Trigger** (walked into), a **Hit** (shot), a **Use** (the player presses use), a [Zone](#zones) or a [Sector](#sectors) |
+| **Volume** | An invisible box that notices things, or marks part of the map | A **Trigger** (walked into), a **Hit** (shot or blown up), a **Use** (the player presses use), a [Zone](#zones), a [Sector](#sectors) or a **Lure point** (zombies go to it while a script runs it) |
 | **Prefab** | A group of models and volumes that act as one object, with an optional script | A skull you can shoot, a perk machine, a door |
 
 ```text
@@ -42,6 +42,11 @@ bulletproof glass you can walk through has only the second. A line nobody can cr
 can shoot over has only the first.
 
 The editor's **Show → Walkable** draws the walkable area, so you can see where people can go.
+
+A script can change any object it names: by its name (`boz.get("Vault")`), as part of a prefab it
+names, through a setting that holds its name, or through a link. The build keeps those objects
+changeable and bakes everything else into the map, so big maps stay light. There is nothing to
+tick in the editor; the **In the game** box tells you whether scripts can switch an object.
 
 ## New map or Remix
 
@@ -94,17 +99,20 @@ Zombies come out of the spawns near the players, but only from spawns in an **op
 is an area of the map. The players' starting room is open from the start, and buying a door opens
 the rooms behind it, so zombies never come from rooms nobody has reached.
 
-1. Drag a **Zone** from **Volumes** and scale it over a room. Its name is the zone's name.
+1. Drag a **Zone** from **Volumes** into each room. Its name is the zone's name.
 2. Tick **Starting zone** on the zone where players start. A map has exactly one.
-3. Cover every other room with a zone of its own.
-4. Select each door, or Debris, and set **Opens zones** in its **Links** box to the zones behind it.
+3. Select each zombie spawn and set **Zone** in its **Links** box to the zone it should wake with.
+4. Select each door (or Debris, or [Dropdown](game-prefabs.md#dropdown)) and set **Opens zones** in
+   its **Links** box to the zones behind it.
 
 ![A door's Links box, with Opens zones set to Zone_001](images/door-opens-zones.png)
 
-- A zombie spawn belongs to the zone it stands in. A spawn outside every zone belongs to the
-  starting zone.
-- A room that isn't box-shaped takes several Zone volumes with the same **Zone** name: together
-  they are one zone. Left empty, a box is a zone of its own name.
+- A zombie spawn with no **Zone** link belongs to the zone box it stands in, or to the starting
+  zone when it stands outside every zone box.
+- A zone's box only needs to cover its room when a script asks where a player is
+  (`player:zone()`, `Zone:contains`). Then scale it (**S**) over the room. A room that isn't
+  box-shaped takes several Zone volumes with the same **Zone** name: together they are one zone.
+  Left empty, a box is a zone of its own name.
 - A door can open several zones, and several doors can open one zone: the first one bought opens
   it.
 - **Active from the start** on a zombie spawn makes it work from the first round, whatever its
@@ -157,8 +165,8 @@ drawing every room costs about twice as much as drawing through portals.
 - Keep the camera inside a sector. Outside all of them, the game draws from the nearest one.
 - With no sectors at all, everything is drawn, as in a map without them.
 
-Most rooms get a Sector and a Zone. They can be the same size; the **Volumes** button's arrow hides
-one kind while you work on the other.
+Most rooms get a Sector and a Zone. They can be the same size. To see only one kind while you work,
+untick **Sector** in the **Volumes** button's arrow, or **Zones** in the **Links** button's arrow.
 
 To see the difference, `boz.sectors.set_culling(false)` in a script draws every room, and
 `boz.get("Lobby"):drawn()` says whether a sector was drawn this frame. See

@@ -261,6 +261,8 @@ over at** to it: players stand on its first Spot, facing down the tunnels. Link 
 | --- | --- |
 | **Time at the stop-over** | Seconds the player is held at the stop-over, view and all (2, as in the game) |
 | **Wait between uses** | Seconds it charges after a use (30). While it charges the prompt says *Charging* and a use costs nothing. |
+| **Plays where a player sets off (none when empty)** | A sound played at the teleporter as a player leaves (`depart_sound`) |
+| **Plays where a player arrives (none when empty)** | A sound played where the player arrives (`arrive_sound`) |
 
 The stop-over can be a [Wormhole](#wormhole) or any object of yours.
 
@@ -381,7 +383,9 @@ The mystery box. The map can have several; the game moves it between them.
 | `fire_sale_cost` | Fire sale cost | Whole number | Yes |
 | `uses_before_it_moves_at_least` | Uses before it moves, at least | Whole number | Next move |
 | `uses_before_it_moves_at_most` | Uses before it moves, at most | Whole number | Next move |
-| `weapon_pool` | Weapons | A list, edited with **Edit…** | Read only |
+
+Which weapons the box gives isn't a setting of each box. Every box in the map rolls from one list,
+set in the Game tab: **Mystery box → Weapons (every box) → Edit…** ([Mystery box](editor.md#mystery-box)).
 
 | Method | What it does |
 | --- | --- |
@@ -407,7 +411,8 @@ return LoudBox
 ## PackAPunch
 
 Upgrades the weapon in the player's hands. **It needs a mystery box in the map**: the build stops
-with an error otherwise. A weapon with no upgrade is refused, and nothing is paid. Set a weapon's
+with an error otherwise. The other way round matters too: a map with boxes and a power switch but
+no Pack-a-Punch can crash as the level starts, so the Problems panel warns about it. A weapon with no upgrade is refused, and nothing is paid. Set a weapon's
 upgrade with **Pack-a-Punch result** in the **Weapons** tab.
 
 | Setting | Label | Kind | Live |
@@ -520,6 +525,10 @@ While a linked trap runs or cools down, the switch does nothing and costs nothin
 | --- | --- | --- |
 | `on_cooled()` | Its cool-down ended, and it's ready again | No |
 
+A trap always stops bullets, and a script can't switch that off: `set_stops_bullets(false)` and
+`hide()` leave the trap's own parts solid, because the game reads them while the trap runs. If you
+gave the trap your own mesh (**Edit its model**), that mesh still switches.
+
 A trap has no player use, so there's no `on_use`. Run it from something else:
 
 ```lua
@@ -605,6 +614,9 @@ how they arrive: Window, Ground, From above, Ceiling, Climb, Dogs or Monkeys.
 **Off** means it works once its zone is open: from the start in the starting zone, else once a
 door opens its zone ([Zones](how-a-map-works.md#zones)).
 
+A spawn belongs to the zone box it stands in. When it stands outside its room (a window spawn
+outside the wall, say), set its **Zone** link to the zone it should wake with.
+
 | Method | What it does |
 | --- | --- |
 | `set_active(on)` | Lets zombies come out of it, or not, whatever its zone |
@@ -626,6 +638,138 @@ end
 return Alarm
 ```
 
+## Dropdown
+
+A Dropdown is a **one-way drop to a lower floor**, like jumping off a ledge into the room below.
+Players walk off the edge and fly down on an arc; they can't climb back up the same way. It's the
+game's own ledge drop, from Call of the Dead.
+
+**Make it:**
+
+1. Drag **Dropdown** from **Level markers → Dropdowns**. You get a prefab with two boxes.
+2. Move the **Ledge** box so it sits over the edge of the upper floor, half over the floor and half
+   over the drop.
+3. Move the **Landing** box onto the floor below, where players should come down.
+4. If the drop leads into a new area, set its **Opens zones** link to that area's zones, as you
+   would for a door ([Zones](how-a-map-works.md#zones)).
+
+A player who walks off the floor under the Ledge, in any direction, lands in the Landing.
+
+![A Dropdown: the Ledge box hangs over the edge of the upper floor, and players fly on an arc down into the Landing box on the lower floor](images/game-prefabs-dropdown.png)
+
+| Setting | What it does |
+| --- | --- |
+| **Zombies jump down here too** | On (the default): zombies use the drop as well, to chase players down. Off: only players. |
+
+**Build warnings** show in the Problems panel, under **Last build**. The map still builds, but the
+drop won't work until you fix it.
+
+| It says | What to do |
+| --- | --- |
+| `needs its Ledge and Landing boxes` | You deleted one: drag a new Dropdown in |
+| `its Landing is not below its Ledge` | Move the Landing down onto the lower floor |
+| `its Ledge holds no floor edge` | Move the Ledge so it hangs over the edge of the upper floor, not over the middle of it |
+| `its Landing holds no walkable floor` | Move the Landing onto floor people can walk on ([Walkable areas](editor.md#walkable-areas)) |
+
+Dropdowns work on new maps only. A remix keeps the shipped level's walkable area, so the build
+leaves dropdowns out and says so.
+
+| Method | What it does |
+| --- | --- |
+| `dropped(player)` | Runs the drop's result by hand: opens its zones and sends `dropped` |
+| `zones()` | The zones it opens, as [boz.Zone](scripting.md#zones-and-sectors) |
+
+| Override | When | Can stop it? |
+| --- | --- | --- |
+| `on_dropped(player)` | A player came down it (reached the Landing) | No |
+
+```lua
+local Chute = boz.Dropdown:extend("Chute")
+
+function Chute:on_dropped(player)
+    player:message("Down the chute")
+end
+
+return Chute
+```
+
+The drop notices a player by its Landing box. If your script has its own `on_enter`, call
+`boz.Dropdown.on_enter(self, who, volume)` inside it, or the zones won't open.
+
+For a drop with no arc (a fall through a trapdoor, say), `player:fall()` still works
+([Players](scripting.md#players)), but a Dropdown is the better choice for a one-way path.
+
+## Zombie jump
+
+A Zombie jump is a **shortcut for zombies only**: they jump down from one spot to another, or climb
+up when the second spot is higher. Use it so zombies can follow players down a drop or up onto a
+ledge they couldn't otherwise reach. Players can't use it.
+
+**Make it:**
+
+1. Drag **Zombie jump** from **Level markers → Zombie jumps**. You get two markers.
+2. Put **From** at the very edge of the upper floor.
+3. Put **To** on the floor where they land, a little out from the wall.
+
+![A Zombie jump: From at the edge of the upper floor, To on the floor below, and the jump between them](images/game-prefabs-zombie-jump.png)
+
+Zombies go only from **From** to **To**. For a way back, place a second Zombie jump the other way
+round. The markers are only handles in the editor: they aren't in the game, and scripts can't
+find them.
+
+**Build warnings:**
+
+| It says | What to do |
+| --- | --- |
+| `needs its From and To markers` | You deleted one: drag a new Zombie jump in |
+| `its From or To is not on walkable floor` | Move it onto the floor, or [paint](editor.md#painting-the-walkable-area) the floor walkable |
+| `cuts through the level` | Something is in the way of the jump. Put From right at the edge of the upper floor and To further out from the wall. |
+
+Like Dropdowns, Zombie jumps work on new maps only.
+
+Don't mix it up with the **Jump point** in the same group: that's Call of the Dead's lighthouse
+jump for players, and only works the way that map uses it.
+
+## Sound emitter
+
+A Sound emitter **plays a sound at its spot**: a generator's hum, a radio, a fire's crackle. Drag
+**Sound emitter** from **Level markers → Sound** and put it where the sound comes from. It gets
+quieter with distance, like any sound in the game.
+
+| Setting | What it does |
+| --- | --- |
+| **Sound** | The name of the sound: one of the game's, or one of yours from the Audio tab |
+| **Plays from the start** | On (the default): it plays all match. Off: it stays silent. |
+
+You can use the same sound on as many emitters as you like: the build makes sure they can all
+play at once.
+
+Scripts can't switch an emitter on or off yet. For a sound that a script starts, play it at a spot
+instead:
+
+```lua
+boz.audio.play("my_hum", boz.get("Generator"):position())   -- one of your Audio tab sounds
+```
+
+## Effect emitter
+
+An Effect emitter **plays one of the game's effects at its spot, all match**: a fire, smoke,
+sparks, steam. It loops the way the effect does in its own map.
+
+**Make it:**
+
+1. In the **Effects** tab, add the effect you want to the project (from any map).
+2. Drag **Effect emitter** from **Level markers → Effects** to where the effect should be.
+3. In its **Settings** box, press **Choose…** next to **Effect** and pick it.
+
+| Setting | What it does |
+| --- | --- |
+| **Effect** | The effect it plays: one of your Effects tab's |
+| **Size** | How big it plays: 1 is the size it has in its own map |
+
+The build stops with a message when an emitter has no effect chosen, or names one the Effects tab
+doesn't have. For the sound of a fire, put a [Sound emitter](#sound-emitter) next to it.
+
 ## Weapon
 
 A weapon isn't placed in the map, but it takes a script the same way: **Weapons** tab → **Script**.
@@ -646,6 +790,7 @@ Weapons extend `boz.Weapon`.
 | `fire_rate()`, `set_fire_rate(rpm)` | Rounds per minute |
 | `damage()`, `set_damage(head, torso, limbs)` | Damage |
 | `in_hand()` | True while in the player's hand |
+| `upgraded()` | True when this is a Pack-a-Punched weapon |
 
 Ammo and damage calls need the player to have the weapon, and otherwise give `nil`.
 

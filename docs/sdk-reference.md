@@ -1,7 +1,7 @@
 # SDK reference
 
 Reference for the SDK's own tools and formats: every `bozkit` command, the files of a map
-project, and which versions of the game, client and formats work together.
+project, the SDK app, and which versions of the game, client and formats work together.
 
 ## bozkit command line
 
@@ -19,11 +19,13 @@ file bozkit does not understand are kept byte for byte.
 | --- | --- |
 | **Projects** | |
 | `new` | Create a project: `bozkit new my-mod --id my_mod --name "My mod" --author you [--kind map] [--template ...]` |
+| `import-map` | Turn a level from a map pack (`.dz`, `.apk`, `.zip` or a folder) into a new map project: `bozkit import-map pack.zip my-map [--level name] [--id] [--name] [--author]`. `--list` lists the pack's levels. The SDK app's **Import a map pack** does the same. |
 | `inspect` | Show a project and its validation result |
 | `validate` | Check a project (`--profile distribution` warns about game files) |
 | `build` | Build a project into `build/<mod id>/` |
 | `install` | Build and install a project into a client: `--client path/to/boz-redux [--force]` |
 | `package` | Build a project into a reproducible ZIP |
+| `test` | Run mods' and projects' tests in the game: `bozkit test my-mod --client path/to/boz-redux` ([Testing your mod](testing.md)) |
 | **Game data** | |
 | `extract` | Extract a `.dz` pack or a `.group.bin` (with `dade`; the source is never deleted) |
 | `dump` | A group file as JSON (`--class CIsEntitySpec` limits it to one class) |
@@ -180,7 +182,7 @@ source/
   textures/<name>.png        its textures (<name>_1.png, ... for further textures)
   prefabs/<Name>.json        the prefab library (with <Name>/meshes and <Name>/textures)
   chalk/<file>.png           wall-buy chalk drawings of your own
-  weapons/index.json         the project's weapon list
+  weapons/index.json         the weapon list, the starting weapon, the mystery box's list ("box")
   weapons/<name>.json        a changed, new or imported weapon
   weapons/anims/<weapon>/<state>.json   your animations of a weapon
   assets/<name>.json         one of your models: its settings
@@ -188,10 +190,18 @@ source/
   sounds/<name>.json         one of your sounds: its settings
   sounds/<name>/             source.wav (as imported) and game.wav (saved)
   sounds/slots.json          which game sounds you replaced
-  effects.json               the effects and projectiles the map names
-  game.json                  the map's rules
-assets/<name>/<file>         the original file a model was imported from (never shipped)
+  weapons/anims/<weapon>/extra.clips   the clips you added to a weapon
+  effects.json               the game's effects and projectiles the map names
+  fx.json                    your own effects and projectiles
+  fx/<file>.png              their pictures
+  game.json                  the map's rules: round sets, modes, and what you changed
+                             (level.crawlers: Crawlers after the power, when you set it)
+assets/<name>/<file>         the original file a model was imported from, with the files it
+                             links to (never shipped)
 scripts/                     Lua: main.lua, prefab scripts, weapon scripts, hooks
+scripts/effects/<name>.lua   an effect's script
+scripts/projectiles/<name>.lua   a projectile's script
+tests/<name>.lua             tests (Testing your mod)
 ```
 
 The other files are described with their tools: [Weapons](weapons-and-assets.md#weapon-project-files),
@@ -263,12 +273,12 @@ Invisible boxes that send events to scripts. `size` is in centimetres.
 | `volume` | Event | Made from |
 | --- | --- | --- |
 | `trigger` | enter / exit | Call of the Dead's snow trigger (a ghost box) |
-| `hit` | shot | Kino's musical easter-egg skull, with a song of its own; a sphere of the box's largest side |
+| `hit` | shot, caught in an explosion, or hit by a projectile within 1 m of its middle | Kino's musical easter-egg skull, with a song of its own; a sphere of the box's largest side |
 | `use` | the player pressed use | a point of interest without a game prompt; `prompt` and `cost` add one |
 
 `who` is `players`, `zombies` or `anyone`; `once` fires the first time only.
 
-Three more kinds mark out a new map instead of sending events (refused in an inherited map):
+Three more kinds mark out a new map instead of sending events (refused in a remix):
 
 | `volume` | What it is | Fields |
 | --- | --- | --- |
@@ -279,21 +289,26 @@ Three more kinds mark out a new map instead of sending events (refused in an inh
 #### Prefabs
 
 - **Your prefabs** have `parts`: models, volumes and prefabs, placed in the prefab's space. A
-  `piece` gives one a class of its own: `"debris"` (boz.Debris) or `"teleporter"`
-  (boz.Teleporter, with `wait` and `cooldown` in `properties`).
+  `piece` gives one a class of its own: `"debris"` (boz.Debris), `"teleporter"`
+  (boz.Teleporter, with `wait`, `cooldown`, `depart_sound` and `arrive_sound` in `properties`),
+  `"dropdown"` (boz.Dropdown, with its `Ledge` and `Landing` parts and `zombies` in `properties`)
+  or `"zombie_jump"` (its `From` and `To` markers; the build turns it into a path for zombies).
 - `links` is the **Links** box: a link's name, then the names it points at. Built-in ones include
-  `"zones"` (a door's Opens zones: any box of a zone), `"destination"` and `"stop_over"` (a
-  Teleporter's); your script's `---@link` names work the same.
+  `"zones"` (a door's, Debris's or Dropdown's Opens zones: any box of a zone), `"zone"` (a zombie
+  spawn's Zone), `"destination"` and `"stop_over"` (a Teleporter's); your script's `---@link`
+  names work the same.
 - **Game prefabs** are one of the game's entities: `source` (a name or `0x` hash, from the base
   level or from any `group`), the editor `piece` it came from, its `settings` as the editor
   shows them, and the `fields` they write (`"CPerk.m_perkSinglePCost": 2000`; names and the power
   link as names, `0` for none). A game prefab can draw one of the world's meshes (`mesh`) or a
   game model (`game`) instead of its own model, keeping its behaviour.
-- In an inherited map, a game prefab with `"base": true` is one of the base level's own entities
+- In a remix (`"inherit": true`), a game prefab with `"base": true` is one of the base level's own entities
   (by its `0x` hash), moved and edited; further copies of it are ordinary game prefabs. `removed`
   lists base-level entities taken out.
 - In a wall buy's `fields`, `"boz.weapon"` picks its weapon; in its `settings`, `"boz.chalk"` is
   `""` (automatic), `"none"` or an image in `source/chalk/`.
+- In an effect emitter's `settings`, `"boz.effect"` names its effect (one of `effects.json`'s); the
+  build makes it that effect's own entity.
 
 ### What the build does with it
 
@@ -328,6 +343,86 @@ Three more kinds mark out a new map instead of sending events (refused in an inh
 - **The manifest:** the mod's `mod.toml` gets `maps = ["<level name>"]`, which is how the
   client's launcher knows to offer the map.
 
+## The SDK app
+
+The SDK app (`boz-sdk`) is where your work lives: it keeps your projects, opens maps in the
+editor, builds and installs mods into the client, and browses every asset in the game. It uses
+the same compiler as the `bozkit` command line, so both always give the same result.
+
+The first time it starts, it asks for your BOZ Redux client folder and checks that the game data
+is installed. Without game data, script mods still work, but maps cannot be built.
+
+### Projects
+
+The project list, with search and sorting. A **project** is the source of one mod (see
+[Projects and packaging](script-mods.md#projects-and-packaging)).
+
+- **New project** makes a map or a script mod from a template. Projects go in `~/BOZ Projects`
+  unless you choose another folder in **Settings**.
+- **Open**, **Duplicate**, **Rename**, **Delete** (to the trash), **Show in file manager** and
+  **Remove from list** work on the selected project.
+
+### A project's page
+
+- Edit the mod's details: name, version, author, description.
+- **Open folder** opens the project in VS Code if you have it, else in the file manager.
+- **Run in game** (script mods) installs the mod and the Developer mod into the client, then
+  starts the game.
+- **Build & Run** (maps) builds the map, installs it into the client last in the load order, and
+  starts the game straight into the map once the main menu is up.
+- **Open in Editor** (maps) opens the map in [the editor](editor.md), which has its
+  own Build & Run with start options (unlimited health or points, starting points).
+- **Run tests** builds the project and runs its tests in the game, then opens the report. See
+  [Testing your mod](testing.md).
+- **Export…** is planned and greyed out for now. To share a map, zip its folder from the client's
+  `mods/` ([Share it](first-full-map.md#11-share-it)), or use `bozkit package`.
+- The game's log, filtered to your mod and to errors.
+
+### Client
+
+Your client folder, whether the game data is installed, and the installed mods, which you can
+switch on and off. **Open client launcher** starts the client's own launcher.
+
+### Library
+
+Every Zombies asset in the game, with previews: props, weapons, models, textures, materials,
+effects, sounds and animations. Search by name, description or `0x` hash, filter by kind and
+map, and copy an asset's name or hash for your scripts.
+
+The app builds the library from your own game files the first time it sees them (about half a
+minute, in the background), and again when the game files change. Nothing in it is shipped. The
+editor's palettes use the same library.
+
+The game stores most assets by a hash of their name only, so many have no name. The library
+labels them by what uses them (for example *Model of Juggernog perk*) or shows the hash. The same
+name can hold different contents in different files (each map's loading screen, for example);
+the library lists each one as a separate *variant*.
+
+### Learn
+
+The guides and references, and the Developer mod as an example to read.
+
+### Settings
+
+Your client folder, where new projects go, the default author, the editor's Blender (by default
+the SDK's own, else `blender` on your `PATH`) and **Rebuild library**.
+
+### Where the app keeps its data
+
+Settings, the project list and the asset library live in the SDK data folder:
+`~/.local/share/boz-redux-sdk` on Linux, `%APPDATA%\BOZ Redux SDK` on Windows. Set
+`BOZ_SDK_HOME` to use another folder.
+
+| Path | What it is |
+| --- | --- |
+| `library/1.0.11/groups/` | Untouched copies of every Zombies group file; map templates start from these |
+| `library/1.0.11/index.sqlite` | One row per asset: kind, hash, variant, name, label, description, groups, maps, size, triangles, thumbnail |
+| `library/1.0.11/thumbs/` | 128-pixel previews |
+| `library/1.0.11/names.txt` | Names recovered from the game's strings, for hash lookups |
+| `library/1.0.11/stamp.json` | The game files and library version the library was built from |
+
+Tools can read the library with `bozkit.library.Library`.
+
 ## Compatibility
 
 Which versions of the game, the client and the SDK's formats work together. BOZ Redux is in
@@ -337,10 +432,23 @@ formats below changes, its version number goes up and these notes say what to do
 | Component | Current version | Notes |
 | --- | --- | --- |
 | Game | Android 1.0.11 (versionCode 1045111) | The only supported version. A mod's `game` must be `1.0.11`. |
-| Client | v0.3.1 or newer | SDK 0.2.0 needs it to load the standard library. Reads game definition schema 1, mod folders with `mod.toml`, and the `maps` list. |
+| Client | v0.4.0 or newer | Client Lua API 1 (`client.api`). Reads game definition schema 1, mod folders with `mod.toml`, the `maps` list and `[sdk]`. |
+| Standard library | 0.4.0 (`boz.VERSION`) | Written for client Lua API 1 (`boz.CLIENT_API`). Each mod carries its own copy; the SDK records both numbers in `mod.toml`. |
 | Game definition | Schema 1, target `boz-1.0.11` | `gamedef/gamedef.toml`; the client and the SDK check it before loading. |
-| Projects | Schema 2 (`boz-project.toml`) | Schema 1 projects still load and are saved as schema 2. |
+| Projects | Schema 3 (`boz-project.toml`) | Older projects still load; their rounds convert to round sets the first time the Game tab saves. |
 | Map worlds | Format 3 (`source/world.json`) | Older formats are refused. |
 | Lua | 5.4 | The client's [Lua API](script-mods.md#client-lua-api) and the [standard library](scripting.md). |
 | Editor | Blender 5.2 LTS | |
 | Python | 3.11 or newer | For `bozkit`, the SDK app and the symbol tools. |
+
+### Keeping mods working
+
+A mod built today keeps working on later clients and with later SDKs. The client's Lua API and
+the standard library only grow: nothing public is renamed or removed without warning. When
+something has to change, the old name keeps working for at least one more minor version and
+writes one line to `boz-log.txt` saying what replaces it. The game itself never changes (1.0.11
+is the only version), so this is the only way a mod can break.
+
+When a mod was built for another client API than the one running it, the launcher's **Mods** tab
+and `boz-log.txt` say it may not work. It still loads; rebuilding it with the current SDK clears
+the warning.
