@@ -1366,8 +1366,8 @@ def _settings_of(obj) -> dict:
 
 def _panel_values(obj) -> dict:
     """A piece's settings as the panel shows them."""
-    return {name[len(FIELD_PREFIX):]: value for name, value in obj.items()
-            if name.startswith(FIELD_PREFIX)}
+    return {name[len(FIELD_PREFIX):]: value.to_list() if hasattr(value, "to_list") else value
+            for name, value in obj.items() if name.startswith(FIELD_PREFIX)}
 
 
 def _fields(obj) -> dict:

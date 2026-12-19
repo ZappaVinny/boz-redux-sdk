@@ -706,7 +706,7 @@ def describe(node: resources.EntitySpec, category: str) -> tuple[str, str]:
         label = 'Sound'
         details = f'Sound emitter{f" ({sound})" if isinstance(sound, str) else ""}'
     elif category == 'jump':
-        label, details = 'Jump point', 'Window or barricade jump point for zombies'
+        label, details = 'Jump point', "Call of the Dead's player jump (lighthouse)"
     elif category == 'locator':
         label, details = 'Locator', 'Target or locator point used by scripts'
     elif category == 'camera':

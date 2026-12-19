@@ -6,12 +6,19 @@
 --   function Booth:on_arrived(player) player:give_points(100) end
 --   return Booth
 --
+-- Its Depart sound and Arrive sound settings play where a player sets off and arrives.
 -- Events: on_teleported(player) as they leave, on_arrived(player), on_ready() after charging.
 
 local Prefab = require("boz.objects.prefab")
 
 ---@class boz.Teleporter : boz.Prefab
 local Teleporter = Prefab:extend("Teleporter")
+
+local function play(name, where)
+    if name and name ~= "" then
+        require("boz.systems.audio").play(name, where)
+    end
+end
 
 --- Used at its Use volume (the volume took the cost): sends the player.
 function Teleporter:on_use(player)
@@ -37,10 +44,14 @@ function Teleporter:teleport(player)
     if not target then
         return false
     end
+    play(self.settings.depart_sound, self:position())
     player:teleport(target, {
         via = self:links("stop_over")[1],
         seconds = self.settings.wait or 2,
-        done = function(arrived) self:_emit("arrived", arrived) end,
+        done = function(arrived)
+            play(self.settings.arrive_sound, arrived:position())
+            self:_emit("arrived", arrived)
+        end,
     })
     self:_emit("teleported", player)
     return true

@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bozkit import blender_scene, navbuild, navigation, world_compile  # noqa: E402
+from bozkit import blender_scene, navbuild, navigation, world, world_compile  # noqa: E402
 
 try:
     HELPER = navbuild.helper_path()
@@ -161,6 +161,134 @@ class NavRebuildTests(unittest.TestCase):
                                                ((300.0, 0.0, 320.0), (0.0, 0.0, 0.0, 1.0)))
         self.assertEqual(len(generated), 1)
         self.assertAlmostEqual(generated[0][1][2] - generated[0][0][2], 2.0, places=3)
+
+
+
+class ZombieJumpTests(unittest.TestCase):
+    def test_a_zombie_jump_lowers_to_its_two_ends(self):
+        from bozkit import world
+        jump = world.Prefab('Drop', (100.0, 300.0, 0.0), piece=world.ZOMBIE_JUMP, parts=[
+            world.Volume('From', 'marker', (0.0, 0.0, 0.0)),
+            world.Volume('To', 'marker', (0.0, -300.0, 200.0))])
+        broken = world.Prefab('Half', piece=world.ZOMBIE_JUMP,
+                              parts=[world.Volume('From', 'marker', (0.0, 0.0, 0.0))])
+        layout = world.lower(world.World(prefabs=[jump, broken]))
+        self.assertEqual(layout.jumps[0], ('Drop', (100.0, 300.0, 0.0), (100.0, 0.0, 200.0)))
+        self.assertEqual(layout.jumps[1][0], 'Half')
+        self.assertIsNone(layout.jumps[1][2])
+        # The markers are only editor handles: nothing in the level, nothing for boz.get.
+        self.assertFalse([e for e in layout.entities if e.script.get('name', '').startswith('Drop')])
+        self.assertNotIn('Drop.From', [entry['name'] for entry in world.describe(
+            world.World(prefabs=[jump]))])
+        links, warnings = world_compile.jump_links(layout.jumps)
+        self.assertEqual(links, [((1.0, 3.0, 0.0), (1.0, 0.0, 2.0), world_compile.JUMP_RADIUS,
+                                  False, world_compile.iw_hash('Drop'), world_compile.JUMP_FLAGS)])
+        self.assertEqual(warnings, ['zombie jump Half needs its From and To markers'])
+
+
+@unittest.skipIf(HELPER is None, 'tools/navmesh is not built')
+class ZombieJumpBuildTests(unittest.TestCase):
+    def test_a_jump_down_is_a_one_way_link_zombies_jump(self):
+        # A low floor in the first tile, a floor 3 m up in the second: no way between them.
+        vertices = [(0.0, 0.0, 0.0), (TILE, 0.0, 0.0), (TILE, 0.0, TILE), (0.0, 0.0, TILE),
+                    (TILE + 0.6, 3.0, 0.0), (2 * TILE, 3.0, 0.0), (2 * TILE, 3.0, TILE),
+                    (TILE + 0.6, 3.0, TILE)]
+        triangles = [(0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7)]
+        user = world_compile.iw_hash('Drop')
+        jump = ((TILE + 1.2, 3.0, 3.2), (TILE - 1.0, 0.0, 3.2), world_compile.JUMP_RADIUS, False,
+                user, world_compile.JUMP_FLAGS)
+        built = navbuild.build(empty_navmesh(), vertices, triangles, links=[jump])
+        tiles = [navigation.decode_tile(tile.data) for tile in navigation.decode(built).tiles]
+        found = [(tile, entry) for tile in tiles for entry in tile.off_mesh if entry[-1] == user]
+        self.assertEqual(len(found), 1)
+        tile, entry = found[0]
+        self.assertEqual(entry[5] & 1, 0)                       # one way: From to To only
+        self.assertEqual(tile.polys[entry[4]].flags, world_compile.JUMP_FLAGS)
+        self.assertEqual(world_compile.unattached_jumps(built, [jump]), [])
+        # An end in the air is reported: Detour would never join it to the floor.
+        floating = (jump[0], (TILE - 1.0, 6.0, 3.2), *jump[2:])
+        self.assertEqual(world_compile.unattached_jumps(built, [floating]), [user])
+
+
+class DropdownBuildTests(unittest.TestCase):
+    # A low floor in the first tile, a floor 3 m up in the second, its edge facing -x.
+    VERTICES = [(0.0, 0.0, 0.0), (TILE, 0.0, 0.0), (TILE, 0.0, TILE), (0.0, 0.0, TILE),
+                (TILE + 0.6, 3.0, 0.0), (2 * TILE, 3.0, 0.0), (2 * TILE, 3.0, TILE),
+                (TILE + 0.6, 3.0, TILE)]
+    TRIANGLES = [(0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7)]
+
+    @staticmethod
+    def box(x0, x1, y0, y1, z0, z1):
+        return [(x * 100, y * 100, z * 100) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+
+    def drop(self, zombies=True):
+        return world.Drop('Drop', self.box(TILE + 0.4, TILE + 2.0, 2.5, 3.5, 1.0, 4.0),
+                          self.box(TILE - 2.5, TILE - 0.5, -0.5, 1.0, 1.0, 4.0), zombies)
+
+    def test_ledge_and_landing_are_tagged_as_the_game_tags_a_jump_point(self):
+        drop = self.drop()
+        volumes, warnings = world_compile.drop_areas([drop])
+        self.assertEqual(warnings, [])
+        built = navbuild.build(empty_navmesh(), self.VERTICES, self.TRIANGLES, doors=volumes)
+        jump, land = (world_compile.iw_hash(n) for n in world_compile.drop_names('Drop'))
+        polys = [poly for tile in navigation.decode(built).tiles
+                 for poly in navigation.decode_tile(tile.data).polys if poly.kind == 0]
+        self.assertTrue(polys and {p.flags for p in polys if p.extra == jump} == {0x4001})
+        self.assertEqual({p.flags for p in polys if p.extra == land}, {0x1})
+        self.assertEqual(world_compile.drop_problems(built, [drop]), [])
+
+    def test_the_zombie_link_starts_at_the_edge_and_lands_out_from_it(self):
+        drop = self.drop()
+        volumes, _warnings = world_compile.drop_areas([drop])
+        built = navbuild.build(empty_navmesh(), self.VERTICES, self.TRIANGLES, doors=volumes)
+        (link,) = world_compile.drop_links(built, [drop])
+        start, end = link[0], link[1]
+        self.assertAlmostEqual(start[1], 3.0, delta=0.3)
+        self.assertAlmostEqual(end[1], 0.0, delta=0.3)
+        # Just past the navmesh's edge (the floor from TILE + 0.6, less the agent's radius).
+        self.assertTrue(TILE + 0.6 < start[0] < TILE + 1.0, start)
+        self.assertLess(end[0], start[0] - world_compile.DROP_OUT)   # well out from the edge
+        self.assertEqual(link[-1], world_compile.JUMP_FLAGS)
+        self.assertEqual(world_compile.drop_links(built, [self.drop(zombies=False)]), [])
+
+    def test_a_ledge_on_a_tile_border_still_drops(self):
+        # The upper floor ends exactly on the tile border: Detour marks that edge as a link to
+        # the next tile (0x8000 | side), which the game's drop skips; nothing is there, so it opens.
+        end = TILE + 0.7   # eroded by the agent's radius, the floor ends on a tile border
+        vertices = [(0.0, 0.0, 0.0), (2 * TILE, 0.0, 0.0), (2 * TILE, 0.0, TILE), (0.0, 0.0, TILE),
+                    (0.0, 3.0, 0.0), (end, 3.0, 0.0), (end, 3.0, TILE), (0.0, 3.0, TILE)]
+        triangles = [(0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7)]
+        drop = world.Drop('Edge', self.box(TILE - 1.0, TILE, 2.5, 3.5, 1.0, 4.0),
+                          self.box(TILE + 0.5, TILE + 2.5, -0.5, 1.0, 1.0, 4.0))
+        volumes, _warnings = world_compile.drop_areas([drop])
+        built = navbuild.build(empty_navmesh(), vertices, triangles, doors=volumes)
+        tag = world_compile.iw_hash('Edge_jump')
+        opened = navbuild.open_border_edges(built, [tag])
+
+        def border_edges(body):
+            return sum(1 for _tile, poly in world_compile._tagged_polygons(body, tag)
+                       for nei in poly.neighbours[:len(poly.vertices)] if nei & 0x8000)
+        self.assertGreater(border_edges(built), 0)
+        self.assertEqual(border_edges(opened), 0)
+        # Floor that goes on across a border keeps its link.
+        self.assertEqual(navbuild.open_border_edges(built, [0x12345]), built)
+
+    def test_problems(self):
+        upside_down = world.Drop('Up', self.drop().landing, self.drop().ledge)
+        self.assertEqual(len(world_compile.drop_areas([upside_down])[1]), 1)
+        self.assertEqual(len(world_compile.drop_areas([world.Drop('Half', None, None)])[1]), 1)
+        # A Ledge over the middle of the floor holds no edge to walk off.
+        inland = world.Drop("Inland", self.box(TILE + 2.0, TILE + 3.0, 2.5, 3.5, 2.0, 4.0),
+                            self.drop().landing)
+        volumes, _warnings = world_compile.drop_areas([inland])
+        built = navbuild.build(empty_navmesh(), self.VERTICES, self.TRIANGLES, doors=volumes)
+        self.assertEqual(len(world_compile.drop_problems(built, [inland])), 1)
+
+    def test_a_jump_through_a_wall_is_not_clear(self):
+        wall = [(150.0, 0.0, -500.0), (150.0, 400.0, -500.0), (150.0, 0.0, 500.0), (150.0, 400.0, 500.0)]
+        triangles = [(0, 1, 2), (1, 3, 2)]
+        self.assertFalse(world_compile.jump_clear(wall, triangles, (2.0, 3.0, 0.0), (1.0, 0.0, 0.0)))
+        self.assertTrue(world_compile.jump_clear(wall, triangles, (3.0, 3.0, 0.0), (2.0, 0.0, 0.0)))
 
 
 if __name__ == '__main__':

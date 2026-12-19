@@ -165,7 +165,7 @@ class Report:
     plain: dict = field(default_factory=dict)        # entity kind -> count, kept as models
     skipped: dict = field(default_factory=dict)      # what was left out -> count
     notes: list = field(default_factory=list)
-    sky: tuple | None = None    # (sky name, 2:1 panorama image) for the project's skies
+    sky: tuple | None = None    # (sky name, {face: image} or None for Kino's) for the project's skies
 
     def lines(self) -> list[str]:
         out = [f'Level {self.level}: {self.meshes} meshes ({self.lit} with lightmaps), '
@@ -640,10 +640,10 @@ def _flat(item: scene.SceneMesh) -> bool:
 SKY_BOX = 'Sky_box'   # the editor's "Sky box" as a world name
 
 
-def _legacy_sky(out: world.World, strip, level: str, report: Report) -> None:
-    """The level's sky on a box round the map: the old sky dome's strip (the sky from the top
-    down to the horizon) on the upper half of a 2:1 panorama, the horizon's colour below; a
-    level without a sky dome (*strip* None) gets Kino's sky."""
+def _legacy_sky(out: world.World, strip, level: str, report: Report, domes=()) -> None:
+    """The level's sky on a box round the map: the old sky dome (*domes*: (SceneMesh, rotation),
+    drawn round the eye) seen from its centre, its picture *strip* read through the dome's own
+    UVs (sky.dome_faces); a level without a sky dome (*strip* None) gets Kino's sky."""
     from PIL import Image
     from . import sky
     if strip is None:
@@ -654,13 +654,25 @@ def _legacy_sky(out: world.World, strip, level: str, report: Report) -> None:
         if not name[0].isalpha():
             name = 's_' + name
         picture = Image.frombytes('RGBA', (strip.width, strip.height), strip.rgba).convert('RGB')
-        width = strip.width
-        panorama = Image.new('RGB', (width, width // 2))
-        panorama.paste(picture.resize((width, width // 4)), (0, 0))
-        horizon = strip.height - 1 - max(1, strip.height // 16)   # PVRTC blends the last rows with the top
-        panorama.paste(picture.crop((0, horizon, strip.width, horizon + 1)).resize(
-            (width, width // 4)), (0, width // 4))
-        report.sky = (name, panorama)
+        side = max(sky.MIN_FACE, min(sky.MAX_FACE, sky.face_size(strip.width // 4)))
+        vertices, triangles, uvs = [], [], []
+        for mesh, rotation in domes:
+            if len(mesh.uvs) != len(mesh.vertices):
+                continue
+            start = len(vertices)
+            vertices += [_rotate(rotation, scene.from_blender(v)) for v in mesh.vertices]
+            triangles += [tuple(start + i for i in face) for face in mesh.faces]
+            uvs += list(mesh.uvs)
+        if triangles:
+            report.sky = (name, sky.dome_faces(vertices, triangles, uvs, picture, side))
+        else:   # no dome to read: the strip from the top down to the horizon
+            width = strip.width
+            panorama = Image.new('RGB', (width, width // 2))
+            panorama.paste(picture.resize((width, width // 4)), (0, 0))
+            horizon = strip.height - 1 - max(1, strip.height // 16)   # PVRTC blends the last rows
+            panorama.paste(picture.crop((0, horizon, strip.width, horizon + 1)).resize(
+                (width, width // 4)), (0, width // 4))
+            report.sky = (name, sky.panorama_faces(panorama, side))
     low, high = [0.0] * 3, [0.0] * 3
     first = True
     for model in out.models:
@@ -781,6 +793,7 @@ def _import_legacy(reader, level: str, folder: str, game, report: Report) -> wor
     # The sky dome (drawn round the eye in the old engine): the model with a wide panorama.
     panoramas = {h for h, t in result.textures.items() if t.width >= 512 and t.width >= 4 * t.height}
     sky_texture = None
+    domes: list = []                    # (mesh, rotation) of the sky dome's models
     # Window boards: a flat moving model many entities place.
     uses: dict[int, int] = {}
     for tree in trees:
@@ -822,7 +835,10 @@ def _import_legacy(reader, level: str, folder: str, game, report: Report) -> wor
                 textures_used = {t for mh in by_hash[model_hash].material_hashes
                                  for t in (result.materials[mh].texture_hashes[:1] if mh in result.materials else [])}
                 if textures_used & panoramas:
-                    sky_texture = sky_texture or next(iter(textures_used & panoramas))
+                    texture = next(iter(textures_used & panoramas))
+                    sky_texture = sky_texture or texture
+                    if texture == sky_texture:
+                        domes.append((by_hash[model_hash], rotation))
                     continue    # becomes the map's sky (below)
                 if model_hash in boards:
                     leave_out('window boards (place barricades in the editor)')
@@ -872,7 +888,7 @@ def _import_legacy(reader, level: str, folder: str, game, report: Report) -> wor
         out.prefabs.append(start)
     if out.models:
         _legacy_sky(out, result.textures.get(sky_texture) if sky_texture is not None else None,
-                    level, report)
+                    level, report, domes)
     report.textures = len(textures)
     report.notes.append('Older pack (World at War engine): geometry only, scaled to a quarter (its '
                         'units), the level centred on the base level.')
@@ -972,12 +988,11 @@ def create_project(source: str | Path, folder: str | Path, mod_id: str, name: st
         raise ImportError_(str(exc)) from None
     if report.sky is not None:
         from . import sky
-        sky_name, panorama = report.sky
-        if panorama is None:
+        sky_name, faces = report.sky
+        if faces is None:
             sky.add_sky(created.root / 'source', sky_name, game='kino')
         else:
-            sky.add_sky(created.root / 'source', sky_name,
-                        sky.panorama_faces(panorama, max(sky.MIN_FACE, min(sky.MAX_FACE, panorama.width // 4))))
+            sky.add_sky(created.root / 'source', sky_name, faces)
     world.save(imported, created.root / 'source')
     (created.root / 'source' / 'import.txt').write_text(
         f'Imported from {Path(source).name}\n' + '\n'.join(report.lines()) + '\n',

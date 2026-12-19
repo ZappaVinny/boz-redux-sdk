@@ -510,6 +510,11 @@ def compile_map(project: Project, game, fixed=None):
             skies = sky_module.attach(layout, source, game.read)
         except sky_module.SkyError as exc:
             raise ProjectError(str(exc)) from None
+        try:   # effect emitters: their effect's own entity
+            effects.place_emitters(layout, source, game.read)
+        except effects.EffectError as exc:
+            raise ProjectError(str(exc)) from None
+        emitter_sounds = sound.share_emitter_sounds(layout)   # room for every emitter at once
         files = world_compile.compile_world(game, project.map_name, assets.attach(layout, source), fixed,
                                     weapons=defs, scripts=world.project_script_texts(project.scripts))
         files.runtime['skies'] = skies
@@ -517,6 +522,10 @@ def compile_map(project: Project, game, fixed=None):
         sound.apply(source, game.read, files.groups, layout.base, project.map_name)
         # The project's own sounds under their names, for boz.audio.play("<name>") in scripts.
         sound.add_named(source, game.read, files.groups, project.map_name)
+        try:
+            sound.add_emitter_copies(game.read, files.groups, project.map_name, emitter_sounds)
+        except sound.SoundError as exc:
+            raise ProjectError(str(exc)) from None
         # The Weapons tab's HUD icons (own pictures in a patched hud_icons sheet).
         hud_icons.apply(source, defs, game.read, files.groups, project.map_name, pack=game)
         # The Effects tab's effects (from any map) under the names scripts use.
@@ -529,7 +538,11 @@ def compile_map(project: Project, game, fixed=None):
         _weapon_projectiles(defs, source, game, files.groups, project.map_name)
         # The Game tab: rounds, special rounds, zombie looks, economy, loading screen.
         files.runtime['game'] = game_rules.apply(game_rules.load(source), project.root,
-                                                 files.groups, project.map_name, game.read, pack=game)
+                                                 files.groups, project.map_name, game.read, pack=game,
+                                                 inherit=layout.inherit,
+                                                 crawler_spawn=layout.has_piece(game_rules.CRAWLER_PIECE))
+        # The base fog the game returns to after a dog round (the level's name; hidden).
+        game_rules.add_default_fog(files.groups, project.map_name)
     except (world.WorldError, levels.LevelError, weapons.WeaponError, sound.SoundError,
             effects.EffectError, fx.FxError, game_rules.GameError, hud_icons.IconError,
             sky_module.SkyError) as exc:
@@ -538,8 +551,9 @@ def compile_map(project: Project, game, fixed=None):
     if built is not None and weapons.hash_of(start) not in weapons.resource_hashes(built):
         # The game gives the starting weapon without checking it exists: it would crash.
         raise ProjectError(f'the starting weapon {start} is not one of the map\'s weapons')
-    # The boxes roll only the map's weapons (the Weapons tab's list).
-    weapons.limit_box_pools(files.groups, index, start, weapons.stock_box_pools(game))
+    # Every box rolls the map's one pool (the Game tab's, kept to the Weapons tab's list).
+    weapons.limit_box_pools(files.groups, index, start, weapons.stock_box_pools(game),
+                            weapons.load_box_pool(source))
     files.runtime['weapons'] = weapons.runtime(defs, index)
     files.runtime['start_weapon'] = {'name': start, 'reserve': reserve, 'level': project.map_name}
     return files

@@ -9,12 +9,15 @@ changes those copies.
 
 Project files (``source/weapons/``):
 
-    index.json        {"weapons": ["colt45", "mp40", ...], "start": "colt45", "start_reserve": 40}:
+    index.json        {"weapons": ["colt45", "mp40", ...], "start": "colt45", "start_reserve": 40,
+                       "box": ["mp40", ...]}:
                       the weapons the editor lists, the wall-buy picker and the box pool offer
                       (the level keeps every weapon the game needs either way), and the weapon
                       players start with and its spare rounds (WeaponManager_GiveStartWeapons
                       gives the PlayerStartWeapon cvar's weapon with PlayerStartAmmo, then the
-                      knife and two frag grenades; a missing weapon crashes the game there)
+                      knife and two frag grenades; a missing weapon crashes the game there);
+                      "box": [...], the one pool every mystery box rolls (none: every listed
+                      weapon but the starting one)
     <name>.json       a weapon with changes: {"name", "base", "level", "fields", "script"}
                       - base: the game weapon it starts from (its name, or itself)
                       - level: where base comes from ('' = the map's own weapons); another level's
@@ -168,6 +171,11 @@ FIELDS = (
           'The mystery box gives it only once (Thundergun).', False, confirmed=False),
     Field('crappyWeapon', 'Weak weapon', 'Pack-a-Punch', 'bool', '',
           'Marked as a poor weapon (set on the CZ75 only).', False, confirmed=False),
+    # Switching
+    Field('boz_always_switch', 'Can always switch', 'Switching', 'bool', '',
+          'The switch key swaps to the other gun even while this one is in hand. For weapons whose '
+          'animations never allow switching (the Wunderwaffe: in the original a power-up weapon). '
+          'Set by BOZ Redux, not the game.', False),
     # HUD
     Field('ammoIcon', 'Ammo icon', 'HUD', 'enum', '', 'The ammo symbol on the HUD.', 0, AMMO_ICONS),
     # Sounds
@@ -296,7 +304,7 @@ _KNOWN: dict[int, str] | None = None
 
 # Weapon names the game's strings do not hold (found by hashing): the Sickle (Call of the Dead,
 # Ascension) is knife_sickle.
-EXTRA_NAMES = ('knife_sickle',)
+EXTRA_NAMES = ('knife_sickle', 'power_switch')
 
 
 def known_names() -> dict[int, str]:
@@ -449,6 +457,23 @@ def save_start(source: Path, name: str, reserve: int) -> Path:
     data.setdefault('weapons', [])
     data['start'] = name
     data['start_reserve'] = max(0, int(reserve))
+    return _write_index(source, data)
+
+
+def load_box_pool(source: Path) -> list[str] | None:
+    """The map's mystery box pool (index.json "box"), or None when none was chosen."""
+    data = _index_data(source)
+    return None if data.get('box') is None else [str(name) for name in data['box']]
+
+
+def save_box_pool(source: Path, names: list[str] | None) -> Path:
+    """Saves the map's mystery box pool (None: the default, every listed weapon but the start)."""
+    data = _index_data(source)
+    data.setdefault('weapons', [])
+    if names is None:
+        data.pop('box', None)
+    else:
+        data['box'] = list(dict.fromkeys(names))
     return _write_index(source, data)
 
 
@@ -949,20 +974,28 @@ def _with_extra(body: bytes, states: set, lengths: dict) -> bytes:
     return anim.append_states(body, [(s, idle, max(1, int(lengths.get(s, 1000)))) for s in new])
 
 
+def shared_box_pool(index: list[str], start: str = DEFAULT_START, pool: list[str] | None = None,
+                    own=()) -> list[int] | None:
+    """The one weapon pool every mystery box of the map rolls (name hashes): the map's box pool
+    (*pool*, index.json "box") kept to the listed weapons; without one, the boxes' own pools of
+    older projects merged (*own*: pools that are not the game's); else every listed weapon but
+    the starting one. None: no list and nothing chosen, the boxes keep the game's pools."""
+    chosen = [hash_of(name) for name in pool] if pool is not None else [v for p in own for v in p]
+    if not index:
+        return list(dict.fromkeys(chosen)) or None
+    allowed = [hash_of(name) for name in index]
+    listed = set(allowed)
+    kept = list(dict.fromkeys(value for value in chosen if value in listed))
+    return kept or [value for value in allowed if value != hash_of(start)] or allowed
+
+
 def limit_box_pools(groups: dict, index: list[str], start: str = DEFAULT_START,
-                    stock=()) -> int:
-    """Keep every mystery box (CMysteryBox.m_Weapons) to the map's weapons (the Weapons tab's
-    list). A box with a pool of the game's own (*stock*: shipped boxes' pools, which the editor
-    shows until changed) rolls every weapon of the list but the starting one; a pool of the
-    map's own keeps those of its weapons that are in the list (all of the list's when none
-    are). Without a list the boxes keep their pools. Returns the boxes changed."""
+                    stock=(), pool: list[str] | None = None) -> int:
+    """Give every mystery box (CMysteryBox.m_Weapons) the map's one pool (shared_box_pool;
+    *stock*: the shipped boxes' pools, which count as unchosen). Returns the boxes changed."""
     from . import resources, toolkit
 
-    if not index:
-        return 0
-    allowed = [hash_of(name) for name in index]
-    fallback = [value for value in allowed if value != hash_of(start)] or allowed
-    changed = 0
+    boxes = []
     for target in groups.values():
         for resource_type in target.types():
             if resource_type.class_hash != resources.ENTITY_SPEC:
@@ -973,20 +1006,21 @@ def limit_box_pools(groups: dict, index: list[str], start: str = DEFAULT_START,
                 except Exception:
                     continue
                 box = spec_fields.component(spec, 'CMysteryBox')
-                pool = spec_fields.prop(box.blob, 'm_Weapons') if box and box.blob else None
-                if pool is None:
-                    continue
-                old = toolkit.hash_list(pool.raw)
-                if frozenset(old) in stock:
-                    new = fallback
-                else:
-                    new = [value for value in old if value in allowed] or fallback
-                if new == old:
-                    continue
-                pool.raw = toolkit.encode_hash_list(new)
-                pool.nested = pool.elements = None
-                resource.body = resources.encode_entity_spec(spec)
-                changed += 1
+                found = spec_fields.prop(box.blob, 'm_Weapons') if box and box.blob else None
+                if found is not None:
+                    boxes.append((resource, spec, found, toolkit.hash_list(found.raw)))
+    own = [old for *_rest, old in boxes if frozenset(old) not in stock]
+    shared = shared_box_pool(index, start, pool, own)
+    if shared is None:
+        return 0
+    changed = 0
+    for resource, spec, found, old in boxes:
+        if old == shared:
+            continue
+        found.raw = toolkit.encode_hash_list(shared)
+        found.nested = found.elements = None
+        resource.body = resources.encode_entity_spec(spec)
+        changed += 1
     return changed
 
 
@@ -1022,6 +1056,8 @@ def runtime(defs: list[WeaponDef], index: list[str]) -> list[dict]:
         entry = {'name': name, 'script': _module(weapon.script) if weapon else ''}
         if weapon and weapon.fields.get('boz_fires_projectile'):
             entry['fires_projectile'] = True
+        if weapon and weapon.fields.get('boz_always_switch'):
+            entry['always_switch'] = True
         if weapon and weapon.display:
             entry['display'] = weapon.display
         out.append(entry)

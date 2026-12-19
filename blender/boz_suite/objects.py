@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator, Panel
 
 from ._bozkit import scripts, toolkit, world
@@ -48,6 +48,8 @@ def kind_label(obj) -> tuple[str, str]:
             return "Debris (a door of yours)", "OUTLINER_OB_EMPTY"
         if obj.get("boz_piece") == "teleporter":
             return "Teleporter (yours)", "OUTLINER_OB_EMPTY"
+        if obj.get("boz_piece") == "dropdown":
+            return "Dropdown (yours)", "OUTLINER_OB_EMPTY"
         return "Your prefab", "OUTLINER_OB_EMPTY"
     return "Not part of the map", "QUESTION"
 
@@ -687,6 +689,42 @@ class BOZ_OT_spawn_type(Operator):
         return {"FINISHED"}
 
 
+PLAYER_SPAWN = "spawn_player_{}"   # the game finds player N's start by this name
+
+
+def player_of(obj) -> int:
+    """Which player (1 to 4) a player spawn marker is for (0: none)."""
+    source = str(obj.boz.source)
+    prefix = PLAYER_SPAWN.format("")
+    number = source[len(prefix):] if source.startswith(prefix) else ""
+    return int(number) if number.isdigit() else 0
+
+
+class BOZ_OT_player_spawn(Operator):
+    bl_idname = "boz.player_spawn"
+    bl_label = "Player"
+    bl_description = ("Which player starts here. A spawn already used by another marker swaps "
+                      "with it")
+    bl_options = {"REGISTER", "UNDO"}
+
+    player: IntProperty(name="Player", min=1, max=4, default=1)
+
+    def execute(self, context):
+        obj = context.object
+        if obj is None or obj.get("boz_piece") != "player_spawn":
+            return {"CANCELLED"}
+        scene = link.map_scene()
+        old = player_of(obj)
+        if not old:   # a marker without a number: the one it takes from gets a free number
+            taken = {player_of(other) for other in scene.objects if other is not obj}
+            old = next((n for n in range(1, 5) if n not in taken and n != self.player), 0)
+        for other in scene.objects:
+            if other is not obj and player_of(other) == self.player:
+                other.boz.source = PLAYER_SPAWN.format(old or self.player)
+        obj.boz.source = PLAYER_SPAWN.format(self.player)
+        return {"FINISHED"}
+
+
 def _draw_settings(layout, obj) -> None:
     """One Settings box: a game prefab's own (cost, needs power, weapon, ...) and its script's
     (---@setting), the same in scripts as self.settings.<name>."""
@@ -709,6 +747,15 @@ def _draw_settings(layout, obj) -> None:
             box.label(text=f"{label}: press Reload in Script", icon="ERROR")
     if piece is None:
         return
+    if key == "player_spawn":
+        row = box.row(align=True)
+        row.label(text="Player")
+        current = player_of(obj)
+        for number in range(1, 5):
+            row.operator(BOZ_OT_player_spawn.bl_idname, text=str(number),
+                         depress=number == current).player = number
+    if key == "mystery_box":
+        box.label(text="Its weapons: one pool for every box (Game tab, Mystery box)", icon="INFO")
     if key in toolkit.SPAWN_KEYS:
         label = next(label for k, label, *_rest in toolkit.SPAWN_TYPES if k == key)
         row = box.row()
@@ -720,14 +767,10 @@ def _draw_settings(layout, obj) -> None:
             row = box.row()
             row.label(text=f"{setting.label}: {obj.get(name, '?')}")
             row.operator(link.BOZ_OT_choose_weapon.bl_idname, text="Choose…")
-        elif setting.kind == "weapons":
-            from . import weapons_tab
-            rolled, default = weapons_tab.box_pool(
-                bpy.context, [n for n in str(obj.get(name, "")).split(",") if n])
+        elif setting.kind == "effect":
             row = box.row()
-            row.label(text=f"{setting.label}: {len(rolled)} weapons" +
-                      (" (the map's list)" if default else ""))
-            row.operator(weapons_tab.BOZ_OT_box_pool.bl_idname, text="Edit…")
+            row.label(text=f"{setting.label}: {obj.get(name, '') or 'none (choose one)'}")
+            row.operator(link.BOZ_OT_choose_effect.bl_idname, text="Choose…")
         elif setting.kind == "chalk":
             if obj.boz.original:
                 continue   # shipped chalk is painted on the room's wall
@@ -902,7 +945,7 @@ def draw_object_menu(self, context):
     self.layout.operator(BOZ_OT_ungroup_prefab.bl_idname)
 
 
-CLASSES = (BOZ_OT_barricade_bullets, BOZ_OT_spawn_type, BOZ_OT_script_new, BOZ_OT_script_pick, BOZ_OT_script_open, BOZ_OT_script_clear,
+CLASSES = (BOZ_OT_barricade_bullets, BOZ_OT_spawn_type, BOZ_OT_player_spawn, BOZ_OT_script_new, BOZ_OT_script_pick, BOZ_OT_script_open, BOZ_OT_script_clear,
            BOZ_OT_script_reload, BOZ_OT_make_prefab, BOZ_OT_ungroup_prefab, BOZ_OT_save_prefab,
            BOZ_OT_place_prefab, BOZ_OT_delete_library_prefab, BOZ_MT_prefab_library,
            BOZ_PT_object)

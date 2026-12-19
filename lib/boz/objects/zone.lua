@@ -70,7 +70,9 @@ end
 
 --- Opens it, as a door that opens it would. False when it is open already.
 function Zone:open()
-    if self:is_open() then
+    -- Its own state, not is_open(): a door of yours (boz.Debris) counts as open before it calls
+    -- this, and only this wakes the spawns (the game wakes a game door's zones itself).
+    if not self.closed and (self.opened or self._data.starting) then
         return false
     end
     local a = area(self)

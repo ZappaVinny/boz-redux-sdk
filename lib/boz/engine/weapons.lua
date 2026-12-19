@@ -86,6 +86,24 @@ function Weapon:upgrade_name()
     return up ~= 0 and name_of(up) or nil
 end
 
+local upgrades, upgrades_for = {}, nil   -- name hashes weapons upgrade into, per weapon manager
+
+--- True for a Pack-a-Punched weapon (one another weapon of the map upgrades into).
+function Weapon:upgraded()
+    local manager = weapons.manager()
+    if upgrades_for ~= manager then
+        upgrades, upgrades_for = {}, manager
+    end
+    if not upgrades[self.hash] then
+        -- Not known yet: look again (weapons given since the last look are new components).
+        for weapon in components.each("CPlayerWeapon") do
+            local up = game.read("u32", weapon + WEAPON_UPGRADE)
+            if up ~= 0 then upgrades[up] = true end
+        end
+    end
+    return upgrades[self.hash] == true
+end
+
 --- Rounds in the clip and spare rounds; the most each can hold.
 function Weapon:clip() return game.read("u32", self.pointer + CLIP) end
 function Weapon:reserve() return game.read("u32", self.pointer + RESERVE) end
@@ -210,6 +228,51 @@ function weapons.set_fires_projectile(name, on)
                     game.write("f32", data + LAUNCH_FORCE, speed)
                 end
                 core.call("PlayerWeapon_ShootProjectile", shooter, 0)
+                call:skip()
+            end
+        end})
+    end
+end
+
+--- Swaps the gun in hand with the other one at once (what the switch key does, without waiting
+--- for the animation to allow it). Returns false when the player has no other gun.
+function weapons.swap()
+    local manager = weapons.manager()
+    local other = manager and game.read("ptr", manager + weapons.SLOTS.secondary) or 0
+    if other == 0 then
+        return false
+    end
+    local equip = core.sym("CWeaponManager::EquipWeapon")
+    game.call(equip, manager, 0, 1, 0)       -- the other slot emptied, so ...
+    game.call(equip, manager, other, 0, 0)   -- ... the gun in hand moves there as the other comes up
+    return true
+end
+
+local always_switch, switch_hooked = {}, false
+local SWITCH_ACTION = 16   -- CInputManager::OnInputAction action id of the switch key
+
+--- Weapons the switch key always swaps away from (the Weapons tab's "Can always switch":
+--- entries {name, always_switch}); also weapons.set_always_switch(name, on) during a match.
+function weapons.always_switch(list)
+    for _, entry in ipairs(list or {}) do
+        if entry.always_switch then
+            weapons.set_always_switch(entry.name, true)
+        end
+    end
+end
+
+function weapons.set_always_switch(name, on)
+    always_switch[hash.of(name)] = on and true or nil
+    if on and not switch_hooked then
+        switch_hooked = true
+        -- The game only switches once the gun's animation says so (its "CanSwapWeapons" event):
+        -- the Wunderwaffe's never does, as the original's power-up weapon.
+        hook.add(core.sym("CInputManager::OnInputAction"), {before = function(call)
+            if call:arg(2) ~= SWITCH_ACTION then
+                return
+            end
+            local gun = weapons.current()
+            if gun and always_switch[gun.hash] and weapons.swap() then
                 call:skip()
             end
         end})

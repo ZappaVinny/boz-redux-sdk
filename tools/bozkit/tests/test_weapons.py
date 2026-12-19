@@ -192,7 +192,8 @@ class WeaponTests(unittest.TestCase):
 
     def test_box_pool_setting(self):
         from bozkit import toolkit
-        setting = next(x for x in toolkit.piece('mystery_box').settings if x.kind == 'weapons')
+        setting = toolkit.Setting('CMysteryBox.m_Weapons', 'Weapon pool', 'weapons', '')
+        self.assertFalse(any(x.kind == 'weapons' for x in toolkit.piece('mystery_box').settings))
         self.assertEqual(toolkit.fields_for(setting, 'mp40, raygun,'),
                          {'CMysteryBox.m_Weapons': ['mp40', 'raygun']})
         self.assertEqual(toolkit.fields_for(setting, ''), {})
@@ -205,6 +206,13 @@ class WeaponTests(unittest.TestCase):
         self.assertEqual(weapons.runtime(defs, ['colt45']),
                          [{'name': 'colt45', 'script': ''},
                           {'name': 'mp40_heavy', 'script': 'weapons.Heavy'}])
+
+    def test_runtime_always_switch(self):
+        defs = [weapons.WeaponDef('Wunderwaffe', level='callofthedead',
+                                  fields={'boz_always_switch': True})]
+        self.assertEqual(weapons.runtime(defs, []),
+                         [{'name': 'Wunderwaffe', 'script': '', 'always_switch': True}])
+        self.assertIn('Switching', weapons.GROUPS)
 
     def test_in_game_name(self):
         with tempfile.TemporaryDirectory() as temp:

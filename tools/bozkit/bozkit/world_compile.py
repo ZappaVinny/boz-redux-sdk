@@ -199,18 +199,21 @@ def map_zones(boxes) -> dict:
     return zones
 
 
-def zone_spawns(zones: dict, spawns: list[int], positions: dict) -> dict:
-    """{zone: [spawn name hashes]}: a spawn is in the first zone whose boxes hold it, else in
-    the starting zone."""
+def zone_spawns(zones: dict, spawns: list[int], positions: dict, linked: dict | None = None) -> dict:
+    """{zone: [spawn name hashes]}: a spawn is in the zone its Zone link names (*linked*: spawn
+    hash -> zone), else in the first zone whose boxes hold it, else in the starting zone."""
     if not zones:
         return {}
     starting = next((z for z, boxes in zones.items() if any(b.starting for b in boxes)),
                     next(iter(zones)))
     out = {zone: [] for zone in zones}
     for key in spawns:
-        where = positions.get(key)
-        zone = next((z for z, boxes in zones.items()
-                     if where is not None and any(b.contains(where, 10.0) for b in boxes)), starting)
+        zone = (linked or {}).get(key)
+        if zone not in out:
+            where = positions.get(key)
+            zone = next((z for z, boxes in zones.items()
+                         if where is not None and any(b.contains(where, 10.0) for b in boxes)),
+                        starting)
         out[zone].append(key)
     return out
 
@@ -368,6 +371,314 @@ def set_level_boxes(level_blob, boxes: list[int]) -> None:
         start.raw = struct.pack('<I', boxes[0])
     elif start is not None:
         start.raw = struct.pack('<I', 0)
+
+
+JUMP_FLAGS = 0x40      # navmesh link polygons zombies jump (or climb) along: m_canJump lets them
+JUMP_RADIUS = 0.4      # metres, as the shipped drops
+
+
+def jump_links(jumps) -> tuple[list[tuple], list[str]]:
+    """Zombie jumps (Layout.jumps) as navbuild links: one way, From to To, flagged so zombies
+    take them (the game plays a jump down, or a climb when To is higher). Also the problems."""
+    links, warnings = [], []
+    for name, start, end in jumps:
+        if start is None or end is None:
+            warnings.append(f'zombie jump {name} needs its From and To markers')
+            continue
+        links.append((tuple(c / 100 for c in start), tuple(c / 100 for c in end), JUMP_RADIUS,
+                      False, iw_hash(name), JUMP_FLAGS))
+    return links, warnings
+
+
+LEDGE_FLAGS = 0x4001    # navmesh polygons a player drops off (the game's CPlayerJumpPoint jump area)
+LANDING_FLAGS = 0x1     # the floor they land on (its land area): walkable, named
+DROP_START = 0.3        # metres: a dropdown's zombie link starts this far out past the floor's edge
+                        # (the game stands the zombie there to jump; Detour joins it within 0.4)
+DROP_OUT = 1.0          # metres: and lands at least this far out from it
+
+
+def drop_names(name: str) -> tuple[str, str]:
+    """The jump and land area names of a Dropdown (the game's <x>_jump / <x>_land)."""
+    return f'{name}_jump', f'{name}_land'
+
+
+def drop_areas(drops) -> tuple[list[tuple], list[str]]:
+    """Dropdowns (Layout.drops) as navbuild volumes: the Ledge box tags the floor players drop
+    off (LEDGE_FLAGS), the Landing box the floor they land on. Also the problems."""
+    volumes, warnings = [], []
+    for drop in drops:
+        if drop.ledge is None or drop.landing is None:
+            warnings.append(f'dropdown {drop.name} needs its Ledge and Landing boxes')
+            continue
+        ledge_top = max(c[1] for c in drop.ledge)
+        landing_top = max(c[1] for c in drop.landing)
+        if landing_top >= ledge_top:
+            warnings.append(f'dropdown {drop.name}: its Landing is not below its Ledge')
+            continue
+        jump, land = drop_names(drop.name)
+        volumes.append(_tag_area(iw_hash(jump), drop.ledge, grow=0.0) + (LEDGE_FLAGS,))
+        volumes.append(_tag_area(iw_hash(land), drop.landing, grow=0.0) + (LANDING_FLAGS,))
+    return volumes, warnings
+
+
+def _decoded_tiles(navmesh_body: bytes) -> list:
+    from . import navigation
+
+    return [navigation.decode_tile(tile.data) for tile in navigation.decode(navmesh_body).tiles]
+
+
+def _polygons_by_tag(tiles) -> dict:
+    """{tag: [(tile, polygon), ...]} of the ground polygons of decoded *tiles*, in tile order."""
+    out: dict = {}
+    for decoded in tiles:
+        for poly in decoded.polys:
+            if poly.kind == 0 and poly.extra:
+                out.setdefault(poly.extra, []).append((decoded, poly))
+    return out
+
+
+def _tagged_polygons(navmesh, tag: int):
+    """(tile, polygon) of every ground polygon tagged *tag* (*navmesh*: its body, or its tiles
+    decoded once by _decoded_tiles)."""
+    tiles = _decoded_tiles(navmesh) if isinstance(navmesh, (bytes, bytearray)) else navmesh
+    for decoded in tiles:
+        for poly in decoded.polys:
+            if poly.kind == 0 and poly.extra == tag:
+                yield decoded, poly
+
+
+def drop_points(pack, base: str, drops, runtime: dict) -> list:
+    """A CPlayerJumpPoint entity per Dropdown, naming its jump and land areas: the game catches
+    a player walking off the Ledge floor and flies them onto the Landing floor."""
+    from . import toolkit
+
+    usable = [drop for drop in drops if drop.ledge is not None and drop.landing is not None]
+    if not usable:
+        return []
+    template = toolkit.resolve(pack, base, 'jump_point')
+    if template is None:
+        runtime.setdefault('warnings', []).append(
+            'dropdowns need a game jump point to copy and none was found: they are left out')
+        return []
+    out = []
+    for drop in usable:
+        jump, land = drop_names(drop.name)
+        centre = tuple(sum(c[i] for c in drop.landing) / len(drop.landing) for i in range(3))
+        out.append(Placement(template.name, centre, group=template.group, rotation=(0.0, 0.0, 0.0, 1.0),
+                             piece='jump_point',
+                             fields={'CPlayerJumpPoint.m_jumpAreaHash': iw_hash(jump),
+                                     'CPlayerJumpPoint.m_landAreaHash': iw_hash(land)},
+                             script={'name': f'{drop.name}.JumpPoint', 'dynamic': False}))
+    return out
+
+
+def drop_problems(navmesh_body: bytes, drops) -> list[str]:
+    """What keeps a built Dropdown from working: no floor edge under its Ledge (players never
+    cross out of it), or no floor under its Landing."""
+    from . import navbuild
+
+    tiles = _decoded_tiles(navmesh_body)
+    index = navbuild._SurfaceIndex(tiles)
+    by_tag = _polygons_by_tag(tiles)
+    out = []
+    for drop in drops:
+        if drop.ledge is None or drop.landing is None:
+            continue
+        jump, land = drop_names(drop.name)
+        if not by_tag.get(iw_hash(land)):
+            out.append(f'dropdown {drop.name}: its Landing holds no walkable floor (move it onto '
+                       'the floor below)')
+        if not _open_edges(by_tag.get(iw_hash(jump), ()), index):
+            out.append(f'dropdown {drop.name}: its Ledge holds no floor edge (put it over the '
+                       'edge of the upper floor)')
+    return out
+
+
+def _open_edges(tagged, index) -> list[tuple]:
+    """(a, b, outward) of the edges of *tagged* ((tile, polygon) pairs) with no floor past them at their height
+    (a drop): a and b in metres, outward the XZ unit normal pointing off the floor."""
+    import math
+
+    edges = []
+    for tile, poly in tagged:
+        corners = [tile.vertices[v] for v in poly.vertices]
+        cx = sum(c[0] for c in corners) / len(corners)
+        cz = sum(c[2] for c in corners) / len(corners)
+        for k in range(len(corners)):
+            a, b = corners[k], corners[(k + 1) % len(corners)]
+            dx, dz = b[0] - a[0], b[2] - a[2]
+            length = math.hypot(dx, dz)
+            if length < 0.05:
+                continue
+            nx, nz = dz / length, -dx / length
+            mx, mz, my = (a[0] + b[0]) / 2, (a[2] + b[2]) / 2, (a[1] + b[1]) / 2
+            if (mx - cx) * nx + (mz - cz) * nz < 0:
+                nx, nz = -nx, -nz
+            past = (mx + nx * 0.3, my, mz + nz * 0.3)
+            if index.find(past, 0.5) is None:
+                edges.append((a, b, (nx, nz)))
+    return edges
+
+
+def drop_links(navmesh_body: bytes, drops) -> list[tuple]:
+    """The zombie links of Dropdowns with zombies on: from just past the Ledge floor's edge
+    nearest the Landing (DROP_START out: the game stands the zombie on a link's start and its jump
+    animation goes down from there, so it clears the ledge) straight out onto the Landing floor
+    (at least DROP_OUT past the edge)."""
+    from . import navbuild
+
+    tiles = _decoded_tiles(navmesh_body)
+    index = navbuild._SurfaceIndex(tiles)
+    by_tag = _polygons_by_tag(tiles)
+    links = []
+    for drop in drops:
+        if not drop.zombies or drop.ledge is None or drop.landing is None:
+            continue
+        jump, land = drop_names(drop.name)
+        edges = _open_edges(by_tag.get(iw_hash(jump), ()), index)
+        if not edges:
+            continue
+        target = tuple(sum(c[i] for c in drop.landing) / len(drop.landing) / 100 for i in range(3))
+        best = None
+        for a, b, normal in edges:
+            point = _nearest_on_segment(a, b, target)
+            gap = (point[0] - target[0]) ** 2 + (point[2] - target[2]) ** 2
+            if best is None or gap < best[0]:
+                best = (gap, point, normal)
+        _gap, edge, (nx, nz) = best
+        start = (edge[0] + nx * DROP_START, edge[1], edge[2] + nz * DROP_START)
+        out = max(DROP_OUT, (target[0] - edge[0]) * nx + (target[2] - edge[2]) * nz)
+        low, high = min(c[1] for c in drop.landing) / 100, max(c[1] for c in drop.landing) / 100
+        end = None
+        for reach in (out, out + 0.5, out + 1.0, DROP_OUT):
+            probe = (edge[0] + nx * reach, (low + high) / 2, edge[2] + nz * reach)
+            height = index.floor(probe, (high - low) / 2 + 0.5)
+            if height is not None:
+                end = (probe[0], height, probe[2])
+                break
+        if end is None:
+            continue
+        links.append((start, end, JUMP_RADIUS, False, iw_hash(drop.name), JUMP_FLAGS))
+    return links
+
+
+def _nearest_on_segment(a, b, p) -> tuple:
+    """The point of segment a-b nearest p in XZ (with its height along the segment)."""
+    dx, dz = b[0] - a[0], b[2] - a[2]
+    length = dx * dx + dz * dz
+    s = 0.0 if length == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / length))
+    return (a[0] + dx * s, a[1] + (b[1] - a[1]) * s, a[2] + dz * s)
+
+
+def blocked_segments(vertices_cm, triangles, segments) -> list[int]:
+    """Indexes of *segments* ((start, end) in cm) that pass through a triangle of the level's
+    collision (a zombie jump drawn through a wall)."""
+    out = []
+    if not segments:
+        return out
+    # Only triangles whose box meets the segments' box can block one; a grid over x and z
+    # finds them without testing every triangle of a big map against every segment.
+    reach_low = [min(min(p[i], q[i]) for p, q in segments) for i in range(3)]
+    reach_high = [max(max(p[i], q[i]) for p, q in segments) for i in range(3)]
+    cell = BLOCK_CELL
+    grid: dict = {}
+    boxes = []
+    for number, tri in enumerate(triangles):
+        a, b, c = (vertices_cm[k] for k in tri)
+        low = [min(a[i], b[i], c[i]) for i in range(3)]
+        high = [max(a[i], b[i], c[i]) for i in range(3)]
+        boxes.append((low, high, (a, b, c)))
+        if any(high[i] < reach_low[i] or low[i] > reach_high[i] for i in range(3)):
+            continue
+        for gx in range(int(low[0] // cell), int(high[0] // cell) + 1):
+            for gz in range(int(low[2] // cell), int(high[2] // cell) + 1):
+                grid.setdefault((gx, gz), []).append(number)
+    for number, (p, q) in enumerate(segments):
+        low = [min(p[i], q[i]) for i in range(3)]
+        high = [max(p[i], q[i]) for i in range(3)]
+        seen = set()
+        hit = False
+        for gx in range(int(low[0] // cell), int(high[0] // cell) + 1):
+            for gz in range(int(low[2] // cell), int(high[2] // cell) + 1):
+                for index in grid.get((gx, gz), ()):
+                    if index in seen:
+                        continue
+                    seen.add(index)
+                    t_low, t_high, (a, b, c) = boxes[index]
+                    if any(t_high[i] < low[i] or t_low[i] > high[i] for i in range(3)):
+                        continue
+                    if _segment_hits(p, q, a, b, c):
+                        hit = True
+                        break
+                if hit:
+                    break
+            if hit:
+                break
+        if hit:
+            out.append(number)
+    return out
+
+
+BLOCK_CELL = 500.0   # cm: the grid blocked_segments sorts triangles into
+
+
+def _segment_hits(p, q, a, b, c) -> bool:
+    """Whether segment p-q crosses triangle a-b-c (Moller-Trumbore, ends excluded)."""
+    d = [q[i] - p[i] for i in range(3)]
+    e1 = [b[i] - a[i] for i in range(3)]
+    e2 = [c[i] - a[i] for i in range(3)]
+    h = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]]
+    det = sum(e1[i] * h[i] for i in range(3))
+    if abs(det) < 1e-9:
+        return False
+    s = [p[i] - a[i] for i in range(3)]
+    u = sum(s[i] * h[i] for i in range(3)) / det
+    if u < 0 or u > 1:
+        return False
+    qv = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]]
+    v = sum(d[i] * qv[i] for i in range(3)) / det
+    if v < 0 or u + v > 1:
+        return False
+    hit = sum(e2[i] * qv[i] for i in range(3)) / det
+    return 0.02 < hit < 0.98
+
+
+def _jump_lines(start_m, end_m) -> list[tuple]:
+    return [((start_m[0] * 100, start_m[1] * 100 + h, start_m[2] * 100),
+             (end_m[0] * 100, end_m[1] * 100 + h, end_m[2] * 100)) for h in (50.0, 150.0)]
+
+
+def jump_clear(vertices_cm, triangles, start_m, end_m) -> bool:
+    """Whether a zombie jumping from start to end (metres) stays clear of the level's collision:
+    the line between them at knee and chest height."""
+    return not blocked_segments(vertices_cm, triangles, _jump_lines(start_m, end_m))
+
+
+def blocked_jumps(vertices_cm, triangles, ends) -> list[int]:
+    """Indexes of *ends* ((start, end) in metres) whose jump is not clear (jump_clear), in one
+    pass over the level's collision."""
+    lines = [line for start, end in ends for line in _jump_lines(start, end)]
+    return sorted({number // 2 for number in blocked_segments(vertices_cm, triangles, lines)})
+
+
+def unattached_jumps(navmesh_body: bytes, links) -> list[str]:
+    """Names (user hashes) of jump links whose ends do not lie on walkable floor: Detour would
+    never connect them, so zombies could not use them."""
+    from . import navbuild, navigation
+
+    mesh = navigation.decode(navmesh_body)
+    tiles = [navigation.decode_tile(tile.data) for tile in mesh.tiles]
+    index = navbuild._SurfaceIndex(tiles)
+    bad = []
+    for start, end, radius, _both, user, *_flags in links:
+        for x, y, z in (start, end):
+            # Detour joins an end to floor within the link's radius around it.
+            near = [(x, y, z)] + [(x + dx * radius, y, z + dz * radius)
+                                  for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+            if all(index.find(point, 1.0) is None for point in near):
+                bad.append(user)
+                break
+    return bad
 
 
 def window_links(navmesh_body: bytes, barricade: int, home, placed) -> list[tuple]:
@@ -570,12 +881,13 @@ class _Level:
         self.boxes: list[int] = []                 # placed mystery boxes, in order
         self.pack_a_punch = False                  # a Pack-a-Punch was placed
         self.window_spawns: list = []              # (name, position) of window zombie spawns
-        self.barricades: list = []   # (placement, home name, group, home position and rotation)
+        self.barricades: list = []   # (placement, home name, group, home position and rotation, its own name)
         # bozkit.links: lower world name -> (name hash in the map, component names, toolkit
         # piece, the name as written), and the placed entities whose links the user set
         # (resource, placement).
         self.named: dict[str, tuple[int, list, str, str]] = {}
         self.link_requests: list = []
+        self.spawn_zone_links: dict = {}   # spawn name hash -> (its name, the zone box it links)
         self.barricade_spawns: dict[str, list] = {}   # barricade world name -> its window spawns
 
     def add(self, cls: int, key: int, body: bytes) -> None:
@@ -698,7 +1010,8 @@ class _Level:
         home = entity.group or self.base_statics
         self.renames[(home, entity.hash)] = key
         if spec_fields.component(spec, 'CBarricade') is not None:
-            self.barricades.append((entity, entity.hash, home, spec_fields.local_transform(spec)[:2]))
+            # Its own name: copies of one barricade share (group, home name), so renames holds the last.
+            self.barricades.append((entity, entity.hash, home, spec_fields.local_transform(spec)[:2], key))
         if spec_fields.component(spec, 'CMysteryBox') is not None:
             self.boxes.append(key)
         if spec_fields.component(spec, 'CPackAPunch') is not None:
@@ -727,6 +1040,11 @@ class _Level:
         if spec_fields.component(spec, 'CSpawnPoint'):
             self.zombie_spawns.append(key)
             self.spawn_positions[key] = tuple(entity.position)
+            from .links import clean
+            zone_link = clean(entity.links or {}).get('zone')
+            if zone_link:
+                self.spawn_zone_links[key] = (script_of(entity).get('name') or entity.source,
+                                              zone_link[0])
             if entity.piece == 'zombie_window':
                 self.window_spawns.append((script_of(entity).get('name') or entity.source,
                                            tuple(entity.position)))
@@ -941,6 +1259,16 @@ class _Level:
             component = spec_fields.component(spec, component_name)
             prop = spec_fields.prop(component.blob, field_name) if component and component.blob \
                 else None
+            if isinstance(value, (list, tuple)) and prop is not None \
+                    and isinstance(reflect.typed_value(prop), list) \
+                    and len(reflect.typed_value(prop)) == len(value) \
+                    and all(isinstance(v, (int, float)) for v in value):
+                # A vector (a trap's kill box size, CIsCollisionBox.m_halfAxis): set as it is.
+                reflect.set_typed_value(prop, [float(v) for v in value])
+                continue
+            if isinstance(value, str) and prop is not None \
+                    and prop.type_hash == iw_hash('std::list<unsigned int>'):
+                value = [part.strip() for part in value.split(',') if part.strip()]   # "a,b,c"
             if isinstance(value, (list, tuple)):
                 # A list of names (the mystery box's weapon pool): std::list<unsigned int>.
                 from . import toolkit as toolkit_module
@@ -1560,6 +1888,8 @@ class _Level:
                 if not kind.on & object_kinds:
                     raise WorldError(f'{own} has no {kind.label} link')
                 values = []
+                if kind.name == 'zone':
+                    continue   # read where zones are made (zone_spawns): no game field
                 for target in targets:
                     if kind.name == 'zones':
                         zone = getattr(self, 'zone_boxes', {}).get(target.lower())
@@ -1652,7 +1982,7 @@ class _Level:
         """The off-mesh links zombies climb through the placed barricades by, taken from their
         own levels' navmeshes (window_links), for navbuild.build."""
         links = []
-        for entity, value, home, home_transform in self.barricades:
+        for entity, value, home, home_transform, own in self.barricades:
             navmesh = next((r.body for t in self.game.group(home).types()
                             if t.class_hash == levels.NAVMESH for r in t.resources), None)
             if navmesh is None:
@@ -1660,7 +1990,7 @@ class _Level:
             placed = (tuple(entity.position), entity.quaternion())
             for start, end, radius, both, _user, poly_flags in window_links(
                     navmesh, value, home_transform, placed):
-                links.append((start, end, radius, both, self.renames[(home, value)], poly_flags))
+                links.append((start, end, radius, both, own, poly_flags))
         # Window zombies climb in through a barricade's window crossing: a window spawn far from
         # its barricade (the one whose Window spawns link names it, else any) is never used.
         linked = {spawn.lower(): barricade for barricade, spawns in self.barricade_spawns.items()
@@ -1668,7 +1998,7 @@ class _Level:
         for name, where in self.window_spawns:
             barricade = linked.get(name.lower())
             if barricade is not None:
-                entity = next((e for e, _v, _h, _t in self.barricades
+                entity = next((e for e, _v, _h, _t, _o in self.barricades
                                if (script_of(e).get('name') or e.source).lower()
                                == barricade.lower()), None)
                 if entity is not None and sum((a - b) ** 2 for a, b in zip(
@@ -1679,7 +2009,7 @@ class _Level:
                 continue
             if not any(sum((a - b) ** 2 for a, b in zip(where, entity.position))
                        <= SPAWN_TO_BARRICADE ** 2
-                       for entity, _value, _home, _transform in self.barricades):
+                       for entity, _value, _home, _transform, _own in self.barricades):
                 self.runtime.setdefault('warnings', []).append(
                     f'window zombie spawn {name} has no window barricade within '
                     f'{SPAWN_TO_BARRICADE / 100:g} m: zombies cannot climb in there')
@@ -1802,7 +2132,7 @@ def _compile_layout(pack, name: str, world: Layout,
         if spec_fields.component(resources.decode_entity_spec(resource.body), 'CIsCamera'):
             level.kept.append(resource)
     level.build_props(world)
-    for entity in world.entities:
+    for entity in world.entities + drop_points(pack, base, getattr(world, 'drops', []), level.runtime):
         level.entity(entity, move_existing=False)
     zones = map_zones(world.boxes)
     for zone, boxes in zones.items():
@@ -1819,7 +2149,13 @@ def _compile_layout(pack, name: str, world: Layout,
     areas = [r for r in by_class[levels.AREA].resources if r.in_group_hash == start_area]
     if not areas:
         raise WorldError(f'{base} has no starting area')
-    members = zone_spawns(zones, level.zombie_spawns, level.spawn_positions)
+    linked = {}
+    for key, (spawn, target) in level.spawn_zone_links.items():
+        zone = level.zone_boxes.get(target.lower())
+        if zone is None:
+            raise WorldError(f'{spawn}: its Zone link names {target}, which is not a zone')
+        linked[key] = zone
+    members = zone_spawns(zones, level.zombie_spawns, level.spawn_positions, linked)
     if not zones:
         members = {'': list(level.zombie_spawns)}
     written = []
@@ -1842,6 +2178,12 @@ def _compile_layout(pack, name: str, world: Layout,
         # The game's box and Pack-a-Punch manager looks up the boxes unchecked once anything is
         # registered with it (FUN_4a12d080): with no box the level crashes as it loads.
         raise WorldError('Pack-a-Punch needs a mystery box in the map')
+    if level.power and level.boxes and not level.pack_a_punch:
+        # The same manager reads its Pack-a-Punch every frame without checking it has one: the
+        # read is garbage, and whether it crashes depends on memory layout (seen on x86).
+        level.runtime.setdefault('warnings', []).append(
+            'mystery boxes and a power switch without a Pack-a-Punch: the game can crash as '
+            'the level starts (add a Pack-a-Punch)')
     set_level_boxes(level_blob, level.boxes)
     by_class[levels.LEVEL].resources[0].body = resources.encode_reflected(level_blob)
 
@@ -1858,18 +2200,46 @@ def _compile_layout(pack, name: str, world: Layout,
     navmesh = by_class[levels.NAVMESH].resources[0]
     template = navmesh.body
 
+    jumps, jump_warnings = jump_links(getattr(world, 'jumps', []))
+    level.runtime.setdefault('warnings', []).extend(jump_warnings)
+    drops = getattr(world, 'drops', [])
+    drop_volumes, drop_warnings = drop_areas(drops)
+    level.runtime['warnings'].extend(drop_warnings)
+    dropdown_links: list = []    # found once the navmesh shows where each Ledge's floor ends
+
     def build() -> bytes:
         try:
             files.navmesh = navbuild.Builder(
                 template, [(x / 100, y / 100, z / 100) for x, y, z in level.solid],
                 level.triangles(NAV), blocking=level.nav_blocking(),
-                doors=level.door_footprints(level.kept), links=level.window_links())
+                doors=level.door_footprints(level.kept) + drop_volumes,
+                links=level.window_links() + jumps + dropdown_links)
             return files.navmesh.body(world.paint, seeds=nav_seeds(world) or None)
         except navbuild.OutdatedHelper as exc:
             raise WorldError(str(exc)) from None
 
     navmesh.body = level.build_navmesh(build)
+    if any(drop.zombies for drop in drops):
+        dropdown_links.extend(drop_links(navmesh.body, drops))
+        if dropdown_links:
+            navmesh.body = level.build_navmesh(build)
+    if drops:
+        navmesh.body = navbuild.open_border_edges(
+            navmesh.body, [iw_hash(drop_names(drop.name)[0]) for drop in drops])
     _walkable_areas(level, world.paint, navmesh.body)
+    level.runtime['warnings'].extend(drop_problems(navmesh.body, drops))
+    names = {iw_hash(n): n for n, _s, _e in getattr(world, 'jumps', [])}
+    for user in unattached_jumps(navmesh.body, jumps):
+        level.runtime.setdefault('warnings', []).append(
+            f'zombie jump {names.get(user, hex(user))}: its From or To is not on walkable floor '
+            '(move it onto the floor, or paint the floor walkable)')
+    blocked = blocked_jumps(level.solid, level.triangles(NAV),
+                            [(start, end) for start, end, *_rest in jumps]) if jumps else []
+    for number in blocked:
+        user = jumps[number][4]
+        level.runtime['warnings'].append(
+            f'zombie jump {names.get(user, hex(user))} cuts through the level: put From at '
+            'the very edge of the upper floor and To further out from the wall')
 
     files.groups[f'{name}.group.bin'] = levels.renamed(
         levels.read_group_at(pack, f'levels/{base}/{base}'), name,
@@ -1926,6 +2296,14 @@ def _compile_inherited(pack, name: str, world: Layout, fixed) -> levels.LevelFil
     level.groups = files.groups
     _apply_weapons(pack, files, name, base, level, world.weapons)
     level.inherited = True
+    if getattr(world, 'drops', None):
+        level.runtime.setdefault('warnings', []).append(
+            'dropdowns work on new maps only for now: a map made from a game level keeps the '
+            'level\'s own navmesh, so players walking off their Ledge are not caught')
+    if getattr(world, 'jumps', None):
+        level.runtime.setdefault('warnings', []).append(
+            'zombie jumps work on new maps only for now: a map made from a game level keeps '
+            'the level\'s own navmesh links, so they are left out')
     if world.paint:
         level.runtime.setdefault('warnings', []).append(
             'walkable paint is for new maps: a map made from a game level keeps the level\'s own '

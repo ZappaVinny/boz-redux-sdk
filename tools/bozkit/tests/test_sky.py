@@ -109,6 +109,57 @@ class LayoutTests(unittest.TestCase):
             sky.faces_from_files({'up': Image.new('RGB', (64, 64))})
 
 
+class DomeTests(unittest.TestCase):
+    def test_dome_seen_from_its_centre(self):
+        """A dome whose picture's top is the zenith and whose rim sits above the horizon, its
+        left half red and right half green round the sky: up reads the top, a ray under the rim
+        the rim's colour that way round."""
+        import math
+        from PIL import Image
+        picture = Image.new('RGB', (64, 32))
+        for x in range(64):
+            for y in range(32):
+                picture.putpixel((x, y), (200, 0, 0) if x < 32 else (0, 200, 0))
+        for x in range(64):
+            for y in range(4):
+                picture.putpixel((x, y), (0, 0, 200))   # round the zenith
+        vertices, uvs, triangles = [(0.0, 100.0, 0.0)], [(0.5, 0.0)], []
+        steps = 16
+        for i in range(steps + 1):                       # a ring 20 degrees up, u round the sky
+            angle = i / steps * 2 * math.pi
+            vertices.append((100 * math.sin(angle), 36.0, 100 * math.cos(angle)))
+            uvs.append((i / steps, 0.9))
+        for i in range(steps):
+            triangles.append((0, 1 + i, 2 + i))
+        faces = sky.dome_faces(vertices, triangles, uvs, picture, 32)
+        self.assertGreater(faces['up'].getpixel((16, 16))[2], 100)
+        # Forward (+z) is u 0, to the left (+x) u 0.25: the red half; back and right green.
+        self.assertGreater(faces['left'].getpixel((16, 28))[0], 150)
+        self.assertGreater(faces['right'].getpixel((16, 28))[1], 150)
+        # Under the rim: the rim's colour the same way round.
+        self.assertGreater(faces['left'].getpixel((16, 31))[0], 150)
+        self.assertGreater(faces['right'].getpixel((16, 31))[1], 150)
+
+
+class Etc1Tests(unittest.TestCase):
+    def test_smooth_dark_sky_keeps_its_colour(self):
+        """A dark teal gradient (a night sky) comes back close, without the 4-bit colours'
+        purple and teal blocks: the encoder uses the 5-bit differential mode there."""
+        import numpy
+        from bozkit import native
+        side = 32
+        y, x = numpy.mgrid[0:side, 0:side]
+        rgb = numpy.stack([20 + x * 0.6, 40 + y * 0.8, 42 + (x + y) * 0.4], axis=-1)
+        rgb = numpy.clip(numpy.rint(rgb), 0, 255).astype(numpy.uint8)
+        data = native.encode_etc1(rgb.tobytes(), side, side)
+        self.assertEqual(len(data), side * side // 2)
+        back = numpy.frombuffer(native.decode_etc1(data, side, side), numpy.uint8).reshape(side, side, 4)
+        error = numpy.sqrt(((back[..., :3].astype(float) - rgb) ** 2).mean())
+        self.assertLess(error, 2.0)
+        high = numpy.frombuffer(data, '>u8') >> numpy.uint64(32)
+        self.assertTrue(((high & numpy.uint64(2)) != 0).any(), 'differential blocks are used')
+
+
 class PanoramaTests(unittest.TestCase):
     def test_blender_panorama_points_the_right_way(self):
         side = 32

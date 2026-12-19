@@ -1078,7 +1078,36 @@ def runtime(data: dict, map_name: str, repeating: dict | None = None) -> dict:
     return out
 
 
-def apply(data: dict, project_root: Path, groups: dict, map_name: str, read=None, pack=None) -> dict:
+CRAWLER_PIECE = 'zombie_crawler'   # the "From above" spawn: the only kind powered zombies use
+
+
+def crawlers(data: dict, inherit: bool, crawler_spawn: bool = False) -> bool:
+    """Whether rounds have their powered zombies (Kino's crawlers once the power is on): the Game
+    tab's choice, else on for an edited shipped map or a map with a From above spawn
+    (*crawler_spawn*). The game spawns them only from From above spawns; without one a powered
+    round never ends."""
+    value = ((data or {}).get('level') or {}).get('crawlers')
+    return bool(inherit or crawler_spawn) if value is None else bool(value)
+
+
+def zero_powered(statics: group.Group) -> int:
+    """Set every round's powered zombies to 0 (crawlers off). Returns how many rounds had some."""
+    changed = 0
+    count = iw_hash('m_PoweredZombieCount')
+    for wave_type in _types(statics, WAVE):
+        for resource in wave_type.resources:
+            blob = resources.decode_reflected(resource.body)
+            prop = next((p for p in blob.properties if p.name_hash == count), None) if blob is not None else None
+            if prop is None or not prop.raw or struct.unpack_from('<I', prop.raw)[0] == 0:
+                continue
+            prop.raw = struct.pack('<I', 0)
+            resource.body = resources.encode_reflected(blob)
+            changed += 1
+    return changed
+
+
+def apply(data: dict, project_root: Path, groups: dict, map_name: str, read=None, pack=None,
+          inherit: bool = False, crawler_spawn: bool = False) -> dict:
     """Put the Game tab's data into the map's groups; returns the runtime part (see runtime)."""
     data = upgrade(data)
     problems = check(data)
@@ -1092,6 +1121,8 @@ def apply(data: dict, project_root: Path, groups: dict, map_name: str, read=None
         if statics is None:
             raise GameError('the map has no statics group for its rounds')
         repeating = write_rounds(statics, data['rounds'])
+    if statics is not None and not crawlers(data, inherit, crawler_spawn):
+        zero_powered(statics)
     table = scores_of(data.get('economy') or {})
     if table:
         if statics is None:
@@ -1141,6 +1172,38 @@ def apply(data: dict, project_root: Path, groups: dict, map_name: str, read=None
         if fixed is not None:
             point_loading_screen(fixed, map_name)
     return runtime(data, map_name, repeating)
+
+
+FOG_CONFIG = iw_hash('CIwFogConfig')
+# What the fog manager uses with no fog config: colour 0,0,0 and (55, 4000, 0) on each of the 3
+# quality levels. The layout is the shipped configs' in misc: r, g, b, level count, 3 x 3 values.
+DEFAULT_FOG = struct.pack('<4I', 0, 0, 0, 3) + struct.pack('<3I', 55, 4000, 0) * 3
+
+
+def add_default_fog(groups: dict, map_name: str) -> list[str]:
+    """Give the map the base fog the game looks up by level name (<map>, <map>_lowend): after a
+    round with its own fog (dog rounds) the game returns to it, and without one the fog stays.
+    Hidden and always added; a name some built group already has stays. Returns the names added."""
+    statics = groups.get(f'{map_name}_statics.group.bin')
+    if statics is None:
+        return []
+    have = {r.in_group_hash for g in groups.values() if isinstance(g, group.Group)
+            for t in g.types() if t.class_hash == FOG_CONFIG for r in t.resources}
+    added = []
+    for name in (map_name, f'{map_name}_lowend'):
+        key = iw_hash(name)
+        if key in have:
+            continue
+        types = _types(statics, FOG_CONFIG)
+        if types:
+            fog_type = types[0]
+        else:
+            fog_type = group.ResourceType(FOG_CONFIG, 1, 1, [])
+            _add_type(statics, fog_type)
+        fog_type.resources.append(group.Resource(None if fog_type.names_omitted else key, key,
+                                                 DEFAULT_FOG))
+        added.append(name)
+    return added
 
 
 def _add_type(target: group.Group, resource_type: group.ResourceType) -> None:

@@ -20,7 +20,8 @@ from . import convert, game
 from . import link
 
 LIBRARY_NAME = "BOZ Game"
-PALETTE_VERSION = 8   # 7: one Zombie spawn (Type), trap kinds, Window; 8: Marker
+PALETTE_VERSION = 10  # 7: one Zombie spawn (Type), trap kinds, Window; 8: Marker; 9: Zombie jump;
+                      # 10: Dropdown
 _build = {"process": None}
 
 
@@ -186,6 +187,10 @@ def realize() -> None:
             made = _place_debris(scene, position, rotation)
         elif kind == "teleporter":
             made = _place_teleporter(scene, position, rotation)
+        elif kind == "zombie_jump":
+            made = _place_zombie_jump(scene, position, rotation)
+        elif kind == "dropdown":
+            made = _place_dropdown(scene, position, rotation)
         elif kind == "wormhole":
             made = _place_wormhole(scene, position, rotation)
         elif kind == "volume":
@@ -247,7 +252,7 @@ def _land_at(obj, point) -> None:
 
 
 # A placed volume's first size (cm): a room for sectors and zones, a doorway for portals.
-VOLUME_SIZES = {"sector": (600.0, 300.0, 600.0), "zone": (600.0, 300.0, 600.0),
+VOLUME_SIZES = {"sector": (600.0, 300.0, 600.0), "zone": (100.0, 100.0, 100.0),
                 "portal": (20.0, 250.0, 150.0), "lure": (60.0, 60.0, 60.0),
                 "marker": (20.0, 20.0, 20.0)}
 
@@ -319,6 +324,49 @@ def _place_teleporter(scene, position, rotation):
                                              prompt="Teleport", cost=1500), scene)
     prefab = objects.group_into_prefab([use], "Teleporter")
     prefab["boz_piece"] = "teleporter"
+    objects.sync_properties(prefab)
+    return prefab
+
+
+JUMP_AHEAD, JUMP_DROP = 200.0, 300.0   # cm: where To starts from From
+
+
+def _place_zombie_jump(scene, position, rotation):
+    """A zombie jump: From and To markers as a prefab of yours. Zombies path through it, From to
+    To, jumping down (or climbing when To is higher). Put From on the upper floor's edge."""
+    from . import objects
+    from ._bozkit import spec_fields
+    ahead = spec_fields.rotate(tuple(rotation), (0.0, 0.0, JUMP_AHEAD))
+    landing = tuple(position[i] + ahead[i] - (JUMP_DROP if i == 1 else 0.0) for i in range(3))
+    start = convert.volume_object(world.Volume("From", "marker", position, rotation,
+                                               size=(50.0,) * 3), scene)
+    end = convert.volume_object(world.Volume("To", "marker", landing, rotation,
+                                             size=(50.0,) * 3), scene)
+    prefab = objects.group_into_prefab([start, end], "Zombie_jump")
+    prefab["boz_piece"] = "zombie_jump"
+    return prefab
+
+
+DROP_AHEAD, DROP_DEPTH = 250.0, 300.0     # cm: where the Landing starts from the Ledge
+LEDGE_SIZE, LANDING_SIZE = (200.0, 100.0, 100.0), (200.0, 150.0, 150.0)
+
+
+def _place_dropdown(scene, position, rotation):
+    """A dropdown (boz.Dropdown): a Ledge box over the edge of the upper floor and a Landing box
+    on the floor below, as a prefab of yours. Players walking off the Ledge floor fly down onto
+    the Landing (the game's own drop); zombies jump there too unless its setting is off."""
+    from . import objects
+    from ._bozkit import spec_fields
+    ahead = spec_fields.rotate(tuple(rotation), (0.0, 0.0, DROP_AHEAD))
+    ledge_at = (position[0], position[1] + LEDGE_SIZE[1] / 4, position[2])
+    landing_at = tuple(position[i] + ahead[i] + ((LANDING_SIZE[1] / 3 - DROP_DEPTH) if i == 1 else 0.0)
+                       for i in range(3))
+    ledge = convert.volume_object(world.Volume("Ledge", "marker", ledge_at, rotation,
+                                               size=LEDGE_SIZE), scene)
+    landing = convert.volume_object(world.Volume("Landing", "trigger", landing_at, rotation,
+                                                 size=LANDING_SIZE, who="players"), scene)
+    prefab = objects.group_into_prefab([ledge, landing], "Dropdown")
+    prefab["boz_piece"] = "dropdown"
     objects.sync_properties(prefab)
     return prefab
 

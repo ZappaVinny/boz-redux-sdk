@@ -28,6 +28,7 @@ WEAPON_FIELD = 'boz.weapon'
 CHALK_FIELD = 'boz.chalk'   # editor-only: '' automatic, 'none', or an image in the project
 # Editor-only: a barricade's baked box also stops shots (off: bullets pass between the boards).
 BULLETS_FIELD = 'boz.stops_bullets'
+EFFECT_FIELD = 'boz.effect'   # editor-only: an effect emitter's effect (Effects tab name)
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,8 @@ class Setting:
     label: str
     kind: str         # int, float, bool, seconds (a ms field shown in seconds), power (needs
                       # the power switch), name (a hashed name), weapon, chalk, weapons (a list
-                      # of weapon names: std::list<unsigned int>, u32 count + hashes)
+                      # of weapon names: std::list<unsigned int>, u32 count + hashes), effect
+                      # (an Effects tab name: the effect emitter's)
     description: str = ''
     default: object = None   # when the entity leaves the field at the game's default
 
@@ -114,9 +116,7 @@ PIECES = [
                     Setting('CMysteryBox.m_MinWeapons', 'Uses before it moves: at least', 'int',
                             'The box moves after a random number of uses between these', 4),
                     Setting('CMysteryBox.m_MaxWeapons', 'Uses before it moves: at most', 'int',
-                            '', 10),
-                    Setting('CMysteryBox.m_Weapons', 'Weapon pool', 'weapons',
-                            'The weapons the box rolls (shipped boxes have 17 or 18)')),
+                            '', 10)),   # the weapons: the map's one pool (Game tab)
           description='A mystery box location (the game picks the active one)'),
     Piece('power_switch', 'Power switch', 'Game prefabs/Machines', 'power', ('power',),
           settings=(Setting('CPowerSwitch.StartEnabled', 'Usable from the start', 'bool',
@@ -159,13 +159,23 @@ PIECES = [
             description=description, palette=key == SPAWN_TYPES[0][0])
       for key, _label, kind, description in SPAWN_TYPES),
     Piece('jump_point', 'Jump point', 'Level markers/Jump points', 'jump',
-          description='Where zombies jump across a gap'),
+          description="Call of the Dead's player jump (lighthouse)"),
     Piece('sound_emitter', 'Sound emitter', 'Level markers/Sound', 'sound', model=False,
           settings=(Setting('CSoundEmitter.soundName', 'Sound', 'name',
                             'The name of the sound it plays'),
                     Setting('CSoundEmitter.StartEnabled', 'Plays from the start', 'bool',
                             'Off: silent until a script or the game starts it', True)),
           description='Plays a sound at this spot'),
+    # A game effect placed for good: at build time it becomes the chosen effect's own entity
+    # (effects.place_emitters), so the game plays it on its own, looping as in its own map.
+    Piece('effect_emitter', 'Effect emitter', 'Level markers/Effects', 'effect', model=False,
+          require=('CIsTransform',), exclude=('CIsBoneAttachment', 'CFogEffect'),
+          settings=(Setting(EFFECT_FIELD, 'Effect', 'effect',
+                            "The effect it plays here (one of the Effects tab's, from any map)",
+                            ''),
+                    Setting('CIsRenderableGFXEmitter.effectScale', 'Size', 'float',
+                            'How big it plays (1 = as in its own map)', 1.0)),
+          description='Plays an effect at this spot all match (fire, smoke, sparks)'),
 ]
 BY_KEY = {piece.key: piece for piece in PIECES}
 WALL_BUY_PREFIX = 'wall_'   # older maps: one piece per shipped wall buy
@@ -440,7 +450,7 @@ def field_value(setting: Setting, value):
 def fields_for(setting: Setting, value) -> dict:
     """The Placement.fields a setting's value writes (none for the chalk, which the compiler
     reads from the settings)."""
-    if setting.kind in ('chalk', 'bullets'):
+    if setting.kind in ('chalk', 'bullets', 'effect'):
         return {}   # read by the compiler from the settings
     if setting.kind == 'weapons' and not field_value(setting, value):
         return {}   # no pool chosen: the box keeps the game's

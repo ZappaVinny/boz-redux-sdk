@@ -222,6 +222,38 @@ class Layout:
     weapons: list = field(default_factory=list)   # bozkit.weapons.WeaponDef: the project's weapons
     boxes: list[MapBox] = field(default_factory=list)   # sectors, zones and portals
     paint: navpaint.Paint = field(default_factory=navpaint.Paint)   # over the generated navmesh
+    # Zombie jumps: (name, From position, To position) in cm; a missing part's position is None.
+    jumps: list = field(default_factory=list)
+    # Dropdowns (Drop): the game's ledge drop for players, and zombies when ticked.
+    drops: list = field(default_factory=list)
+
+
+ZOMBIE_JUMP = 'zombie_jump'   # a prefab of yours with From and To markers: a one-way zombie drop
+DROPDOWN = 'dropdown'         # a prefab of yours with Ledge and Landing boxes: the game's ledge drop
+
+
+@dataclass
+class Drop:
+    """A Dropdown: its Ledge and Landing boxes as their 8 world corners (cm; None when the part
+    is missing), and whether zombies jump down there too."""
+    name: str
+    ledge: list | None
+    landing: list | None
+    zombies: bool = True
+
+
+def box_corners(transform, size) -> list[tuple]:
+    """The 8 world corners (cm) of a box of *size* (cm) placed at *transform* (position,
+    rotation, scale)."""
+    position, rotation, scale = transform
+    out = []
+    for sx in (-0.5, 0.5):
+        for sy in (-0.5, 0.5):
+            for sz in (-0.5, 0.5):
+                local = (sx * size[0] * scale[0], sy * size[1] * scale[1], sz * size[2] * scale[2])
+                turned = spec_fields.rotate(tuple(rotation), local)
+                out.append(tuple(position[i] + turned[i] for i in range(3)))
+    return out
 
 
 def bgra_to_rgba(bgra: bytes) -> bytes:
@@ -476,7 +508,10 @@ def validate_layout(world: Layout) -> list[str]:
         if name:
             script_names.append(name.lower())
     for name in set(script_names):
-        if script_names.count(name) > 1:
+        if script_names.count(name) > 1 and name.startswith('spawn_player_'):
+            problems.append(f'two player spawns are for player {name.rpartition("_")[2]}: pick '
+                            'another Player in one\'s settings (World tab)')
+        elif script_names.count(name) > 1:
             problems.append(f'{name!r}: two objects have this script name')
     if world.inherit:   # the base level brings its floors and spawns
         return sorted(set(problems), key=problems.index)
@@ -683,6 +718,16 @@ class World:
 
     def objects(self):
         return [*self.models, *self.volumes, *self.prefabs]
+
+    def has_piece(self, piece: str) -> bool:
+        """Whether a prefab of this toolkit *piece* is placed anywhere, in prefabs too."""
+        stack = list(self.prefabs)
+        while stack:
+            item = stack.pop()
+            if item.piece == piece:
+                return True
+            stack += [part for part in item.parts if isinstance(part, Prefab)]
+        return False
 
 
 def walk(items, prefix: str = ''):
@@ -978,6 +1023,12 @@ def validate(world: World) -> list[str]:
                     Instance((0, 0, 0), model=item.game).model_ref()
                 except ValueError:
                     problems.append(f'{label}: game model {item.game!r} is not <group path>#0x<hash>')
+                if '/weapons/' in item.game.replace('\\', '/'):
+                    # A weapon's own model placed as a level model crashes the level as it loads
+                    # (and is drawn far too big): seen 2026-12-10 with the Wunderwaffe and the
+                    # Monkey Bomb.
+                    problems.append(f'{label}: weapon models cannot be placed as models yet (the '
+                                    'game crashes loading the level): remove it')
             if item.collision not in COLLISION_KINDS or item.shape not in SHAPES:
                 problems.append(f'{label}: collision must be floor, solid or none and shape box or mesh')
             if not 0.0 <= item.padding <= 500.0:
@@ -1234,6 +1285,26 @@ def lower(world: World, refs: ScriptRefs | None = None) -> Layout:
                 fields=dict(item.fields), piece=item.piece, settings=dict(item.settings),
                 chalk_texture=item.chalk_texture, links=dict(item.links),
                 script=script_for(name, item, scripted_owner or refs.reaches(name))))
+        elif item.piece == ZOMBIE_JUMP:
+            # Only its two ends matter: they become a navmesh link (bozkit.world_compile).
+            ends = {}
+            for part in item.parts:
+                if part.name.lower() in ('from', 'to'):
+                    ends[part.name.lower()] = _compose((position, rotation, scale),
+                                                       (part.position, part.rotation, UNIT))[0]
+            layout.jumps.append((full, ends.get('from'), ends.get('to')))
+        elif item.piece == DROPDOWN:
+            # Its boxes tag the navmesh (bozkit.world_compile); its parts are built as usual,
+            # so the Landing trigger tells boz.Dropdown a player came down.
+            boxes = {}
+            for part in item.parts:
+                if isinstance(part, Volume) and part.name.lower() in ('ledge', 'landing'):
+                    placed = _compose((position, rotation, scale), (part.position, part.rotation, UNIT))
+                    boxes[part.name.lower()] = box_corners(placed, part.size)
+            layout.drops.append(Drop(full, boxes.get('ledge'), boxes.get('landing'),
+                                     bool(item.properties.get('zombies', True))))
+            for part in item.parts:
+                emit(part, (position, rotation, scale), full + '.', True)
         else:
             for part in item.parts:
                 # Parts of a prefab scripts drive (its script, its class, a script naming it, or
@@ -1252,7 +1323,7 @@ def lower(world: World, refs: ScriptRefs | None = None) -> Layout:
     return layout
 
 
-OWN_CLASSES = {'debris': 'Debris', 'teleporter': 'Teleporter'}   # prefabs of yours with a boz class, by piece
+OWN_CLASSES = {'debris': 'Debris', 'teleporter': 'Teleporter', 'dropdown': 'Dropdown'}   # prefabs of yours with a boz class, by piece
 
 
 def describe(world: World) -> list[dict]:
@@ -1335,7 +1406,7 @@ def describe(world: World) -> list[dict]:
                     # It has no entity of its own: where it stands and faces, for teleports.
                     out[-1]['place'] = {'position': [round(v, 2) for v in placed[0]],
                                         'rotation': [round(v, 6) for v in placed[1]]}
-            if isinstance(item, Prefab) and not item.is_game:
+            if isinstance(item, Prefab) and not item.is_game and item.piece != ZOMBIE_JUMP:
                 # Its parts' events go to the nearest prefab with a script or a class of its
                 # own (debris), else to this one (map scripts listen on any prefab).
                 driven = bool(item.script) or bool(item.piece)

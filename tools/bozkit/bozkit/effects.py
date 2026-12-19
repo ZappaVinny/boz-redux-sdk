@@ -38,6 +38,7 @@ PROJECTILE = iw_hash('CProjectileEntity')
 EMITTER = iw_hash('CIsRenderableGFXEmitter')
 TRANSFORM = iw_hash('CIsTransform')
 BONE_ATTACHMENT = iw_hash('CIsBoneAttachment')
+LIFETIME = iw_hash('CLifetime')
 CHARACTERS = {iw_hash(n) for n in ('CHealth', 'CAIControllerZombie', 'CPlayerController', 'CIsAnimator')}
 SHARED_EFFECT_GROUPS = ('ingame/effects/visualeffects.group.bin', 'ingame/ingame.group.bin')
 BEHAVIOURS = {0: 'Plain', 1: 'Thrown (lifetime)', 2: 'Bolt (explodes on impact)',
@@ -131,6 +132,17 @@ def catalog(read, names, known: dict | None = None) -> list[Entry]:
                 continue         # ingame also holds zombies, players and pickups
             if PROJECTILE not in types and (EMITTER in types or not mixed):
                 out.append(Entry('effect', level, path, h, known.get(h, f'0x{h:08x}')))
+    # A level's own one-off effects: short-lived (a lifetime) pieces the game spawns, such as
+    # dog-spawn (the lightning a hellhound arrives in: models, not particles).
+    for path in names:
+        found = re.fullmatch(r'levels/(\w+)/\1_dynamics\.group\.bin', path)
+        if not found:
+            continue
+        for h, spec in specs(_parsed(read, path)):
+            top, types = {c.type_hash for c in spec.components}, _types_of(spec)
+            if {TRANSFORM, LIFETIME} <= top and BONE_ATTACHMENT not in top \
+                    and not types & CHARACTERS and PROJECTILE not in types:
+                out.append(Entry('effect', found.group(1), path, h, known.get(h, f'0x{h:08x}')))
     for path in names:
         found = re.fullmatch(r'ingame/weapons/weapon_projectiles_(\w+)\.group\.bin', path)
         if not found:
@@ -268,7 +280,8 @@ def _find_spec(read, used: Used, groups: dict) -> tuple | None:
     paths = list(SHARED_EFFECT_GROUPS)
     if used.level:
         paths += [f'ingame/weapons/weapon_projectiles_{used.level}.group.bin',
-                  f'levels/{used.level}/effects.group.bin', f'levels/{used.level}/effects_shared.group.bin']
+                  f'levels/{used.level}/effects.group.bin', f'levels/{used.level}/effects_shared.group.bin',
+                  f'levels/{used.level}/{used.level}_dynamics.group.bin']
     for parsed in list(groups.values()) + [p for p in (_safe(read, q) for q in paths) if p is not None]:
         for t in parsed.types():
             if t.class_hash == ENTITY_SPEC:
@@ -350,3 +363,57 @@ def apply(read, source: Path, groups: dict, map_name: str, pack, scripts: Path |
                 t.resources = [r for r in t.resources if r.in_group_hash != item.spawn_hash]
         _add_like(target, source_type, copy_of)
     return runtime(used) + extra
+
+
+EMITTER_PIECE = 'effect_emitter'
+
+
+def _effect_paths(level: str) -> list[str]:
+    """Where a map's effects are: the shared groups, then that map's own."""
+    paths = list(SHARED_EFFECT_GROUPS)
+    if level:
+        paths += [f'levels/{level}/effects.group.bin', f'levels/{level}/effects_shared.group.bin',
+                  f'levels/{level}/{level}_dynamics.group.bin']
+    return paths
+
+
+def effect_home(read, value: int, level: str = '') -> str | None:
+    """The group holding effect spec *value* (its map's first, then any shipped map's)."""
+    from . import maps
+    levels = [level] if level else []
+    levels += [m for m in maps.SHIPPED if m != level]
+    seen = set()
+    for lvl in levels or ['']:
+        for path in _effect_paths(lvl):
+            if path in seen:
+                continue
+            seen.add(path)
+            parsed = _safe(read, path)
+            if parsed is None:
+                continue
+            for t in parsed.types():
+                if t.class_hash == ENTITY_SPEC and any(r.in_group_hash == value for r in t.resources):
+                    return path
+    return None
+
+
+def place_emitters(world, source: Path, read) -> None:
+    """Effect emitters (toolkit piece) become their effect's own entity: its source and group set
+    to the chosen effect's (an Effects tab name, a game effect name or "0x..."), so the compiler
+    places that entity and brings what it uses. Raises EffectError for one with no effect."""
+    from . import world as world_module
+    from .toolkit import EFFECT_FIELD
+    used = {u.name: u for u in load(source)}
+    for full, item in world_module.walk(world.prefabs):
+        if not isinstance(item, world_module.Prefab) or item.piece != EMITTER_PIECE:
+            continue
+        name = str(item.settings.get(EFFECT_FIELD, '') or '').strip()
+        if not name:
+            raise EffectError(f'effect emitter {full}: choose its effect (Settings, Effect)')
+        entry = used.get(name)
+        value = entry.hash if entry else (int(name, 16) if name.lower().startswith('0x')
+                                         else iw_hash(name))
+        home = effect_home(read, value, entry.level if entry else '')
+        if home is None:
+            raise EffectError(f'effect emitter {full}: no effect {name!r} (Effects tab)')
+        item.source, item.group = f'0x{value:08x}', home

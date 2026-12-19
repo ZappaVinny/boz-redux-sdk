@@ -41,6 +41,7 @@ local Sector = require("boz.objects.sector")
 
 local CLASSES = {Object = Object, Prefab = Prefab, Volume = require("boz.objects.volume"), Debris = Debris,
                  Zone = Zone, Sector = Sector, Teleporter = require("boz.objects.teleporter"),
+                 Dropdown = require("boz.objects.dropdown"),
                  Lure = require("boz.game.lure")}
 for name, class in pairs(native) do
     if name ~= "Native" then
@@ -53,6 +54,7 @@ local started = false    -- a level's objects are known
 local clock = 0          -- seconds of frames since the level's objects started
 local entries = {}       -- lower name -> the map's entry for it (world_data objects)
 local volumes = {}       -- lower volume name -> its entry
+local use_volumes = {}   -- the Use volumes' entries, in load order (prompts scan only these)
 local by_hash = {}       -- name hash -> name
 local listeners = {}     -- bus event -> {fn, ...}
 local hooked = {}
@@ -276,6 +278,36 @@ local function in_reach(entry, player)
     return false
 end
 
+-- The game offers only the nearest point of interest. One that cannot be used (hidden, used up,
+-- or not near its box) hands over to the nearest Use volume the player can use instead.
+local function usable_now(entry, player)
+    return entry.volume == "use" and not engine.is_hidden(entry.name)
+        and not (entry.once and entry._fired) and in_reach(entry, player)
+end
+
+local function stand_in(entry, player)
+    if usable_now(entry, player) then
+        return entry
+    end
+    local eye = player and type(player.position) == "function" and player:position() or nil
+    if not eye then
+        return nil
+    end
+    local best, best_d
+    for _, other in ipairs(use_volumes) do
+        if other ~= entry and other.size and usable_now(other, player) then
+            local c = engine.get(other.name):position()
+            if c then
+                local d = (c.x - eye.x) ^ 2 + (c.y - eye.y) ^ 2 + (c.z - eye.z) ^ 2
+                if not best_d or d < best_d then
+                    best, best_d = other, d
+                end
+            end
+        end
+    end
+    return best
+end
+
 local function fire_volume(event, entry, info, remote)
     if entry.once and entry._fired then
         return
@@ -291,6 +323,9 @@ local function fire_volume(event, entry, info, remote)
     if not remote and event == "use" and (not in_reach(entry, who) or not usable(entry, who)
                                           or not pay(entry.cost)) then
         return
+    end
+    if not remote and event == "hit" and not usable(entry, who) then
+        return   -- the prefab ignores this shot (checked on the shooter's own game)
     end
     if not remote and not net.runs_logic() then
         -- Co-op: a guest's own use, hit or step goes to the host, whose scripts run it (it paid).
@@ -316,6 +351,9 @@ end, function(args) return runtime.knows(args.name) end)
 
 local function volume_event(event, handle, info)
     local entry = volumes[lower(handle.name)]
+    if entry and event == "use" and entry.volume == "use" and allowed(entry, info) then
+        entry = stand_in(entry, who_of(info))
+    end
     if not entry or engine.is_hidden(entry.name) or not allowed(entry, info) then
         return
     end
@@ -440,12 +478,13 @@ local function show_prompt(entity)
     if entity == 0 then
         return false
     end
-    for _, entry in pairs(volumes) do
-        if entry.volume == "use" and not (entry.once and entry._fired)
-                and not engine.is_hidden(entry.name)
-                and engine.get(entry.name):entity_pointer() == entity then
-            if not in_reach(entry, runtime.player()) then
-                return true                     -- in the game's round reach, not near the box
+    for _, found in ipairs(use_volumes) do
+        if engine.get(found.name):entity_pointer() == entity then
+            local entry = stand_in(found, runtime.player())
+            if not entry then
+                -- Nothing usable here: a shown volume's point says nothing (in the game's round
+                -- reach, not near its box); a hidden or used one's is left to the game (none).
+                return not engine.is_hidden(found.name) and not (found.once and found._fired)
             end
             local text = entry.prompt ~= "" and entry.prompt or "Use"
             local can, reason = usable(entry, nil)
@@ -581,7 +620,12 @@ local starting = {pending = false, waited = 0}
 local function run_start()
     starting.pending = false
     Object._in_level = true
+    -- A copy: a start() that reaches a part adds it to objects, and pairs skips entries then.
+    local list = {}
     for _, object in pairs(objects) do
+        table.insert(list, object)
+    end
+    for _, object in ipairs(list) do
         if type(object.start) == "function" then
             core.safely(object.name .. ":start", object.start, object)
         end
@@ -772,7 +816,7 @@ runtime.load_class = load_class
 function runtime.start(list, all_names, weapon_list)
     objects, entries, volumes, leaving, weapon_objects, by_hash = {}, {}, {}, {}, {}, {}
     runtime._player = nil
-    used, zombie_volumes, areas = {}, {}, {}
+    used, zombie_volumes, areas, use_volumes = {}, {}, {}, {}
     started = true
     Object.forget_level_listeners()
     Object._in_level = true
@@ -817,6 +861,9 @@ function runtime.start(list, all_names, weapon_list)
                                           cost = entry.cost or 0, owner = entry.owner or "",
                                           size = entry.size}
             watch_volume(entry)
+            if entry.volume == "use" then
+                table.insert(use_volumes, volumes[lower(entry.name)])
+            end
             if entry.volume == "trigger" and entry.who ~= "players" then
                 local volume = volumes[lower(entry.name)]
                 volume._zombies = {}

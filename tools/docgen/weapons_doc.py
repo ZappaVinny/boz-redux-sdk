@@ -30,6 +30,8 @@ def table() -> str:
             if not spec.confirmed:
                 text += ' *Likely (from the shipped weapons).*'
             default = spec.default if spec.kind != 'enum' else dict(spec.options).get(spec.default, spec.default)
+            if spec.kind == 'bool':
+                default = 'on' if spec.default else 'off'
             out.append(f'| {spec.label} | `{spec.key}` | {spec.unit} | {default} | {text} |')
         out.append('')
     return '\n'.join(out)

@@ -47,7 +47,8 @@ function Prefab:_motion()
 end
 
 --- Whether a player may use its Use volume now (before the cost is taken). Return false and a
---- reason ("Charging") to refuse: nothing is paid and the prompt shows the reason.
+--- reason ("Charging") to refuse: nothing is paid and the prompt shows the reason. A shot at its
+--- Hit volume asks too (volume: the part's name): false ignores the shot.
 function Prefab:usable(player, volume)
     return true
 end

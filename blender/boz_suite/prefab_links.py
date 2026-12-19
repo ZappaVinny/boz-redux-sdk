@@ -58,8 +58,30 @@ def object_kinds(obj, base: str) -> set:
     """What the object is, by the palette's names (bozkit.links.OBJECT_KINDS)."""
     if obj.boz.role == "prefab" and obj.boz.source:
         return links.kinds_of(components(obj, base), obj.get("boz_piece", ""))
-    return links.kinds_of(role=obj.boz.role, piece=str(obj.get("boz_piece", "")),
+    extra = links.SCRIPT_KINDS.get(script_parent(obj), "") if obj.boz.role == "prefab" else ""
+    return links.kinds_of(role=obj.boz.role, piece=str(obj.get("boz_piece", "")), extra=extra,
                           volume=obj.boz.volume if obj.boz.role == "volume" else "")
+
+
+_parents: dict = {}   # script path -> (mtime, the boz class it extends)
+
+
+def script_parent(obj) -> str:
+    """The boz class its script extends ("Debris" for a door of yours), '' without one."""
+    from . import link
+    project = link.current_project()
+    if not obj.boz.script or project is None:
+        return ""
+    path = project.scripts / obj.boz.script
+    try:
+        stamp = path.stat().st_mtime
+    except OSError:
+        return ""
+    cached = _parents.get(str(path))
+    if cached is None or cached[0] != stamp:
+        cached = (stamp, scripts.read_parent_class(path))
+        _parents[str(path)] = cached
+    return cached[1]
 
 
 _declared: dict = {}   # script path -> (mtime, its ---@link kinds)
@@ -216,6 +238,34 @@ def lines(scene) -> list:
             continue
         for kind_name, targets in set_links(obj).items():
             out.extend((kind_name, obj, found[t.lower()]) for t in targets if t.lower() in found)
+    out.extend(jump_lines(scene))
+    out.extend(drop_lines(scene))
+    return out
+
+
+def jump_lines(scene) -> list:
+    """("jump", From, To) of each Zombie jump: the way zombies take through it."""
+    out = []
+    for obj in scene.objects:
+        if obj.get("boz_piece") != "zombie_jump":
+            continue
+        ends = {(child.boz.part_name or child.name.split(".")[0]).lower(): child
+                for child in obj.children}
+        if "from" in ends and "to" in ends:
+            out.append(("jump", ends["from"], ends["to"]))
+    return out
+
+
+def drop_lines(scene) -> list:
+    """("drop", Ledge, Landing) of each Dropdown: where players (and zombies) come down."""
+    out = []
+    for obj in scene.objects:
+        if obj.get("boz_piece") != "dropdown":
+            continue
+        ends = {(child.boz.part_name or child.name.split(".")[0]).lower(): child
+                for child in obj.children}
+        if "ledge" in ends and "landing" in ends:
+            out.append(("drop", ends["ledge"], ends["landing"]))
     return out
 
 
@@ -251,7 +301,34 @@ def default_lines(scene) -> list:
                 other = placed.get((obj.boz.group, target))
                 if other is not None and other is not obj:
                     out.append((kind_name, obj, other))
+    out += _default_zones(scene, linkable)
     return out
+
+
+def _default_zones(scene, linkable) -> list:
+    """("zone", spawn, zone box) for each zombie spawn without a Zone link: the zone box it
+    stands in, else a box of the starting zone (world_compile.zone_spawns)."""
+    boxes = [obj for obj in scene.objects
+             if obj.boz.role == "volume" and obj.boz.volume == "zone"]
+    if not boxes:
+        return []
+    starting = next((b for b in boxes if b.boz.starting), boxes[0])
+    base = scene.boz.base
+    out = []
+    for obj in linkable:
+        if "zombie_spawn" not in object_kinds(obj, base) or set_links(obj).get("zone"):
+            continue
+        where = obj.matrix_world.translation
+        holder = next((b for b in boxes if _inside(b, where)), starting)
+        out.append(("zone", obj, holder))
+    return out
+
+
+def _inside(box, point, margin: float = 10.0) -> bool:
+    """Whether a point (scene units) is in a volume box (100 units across at scale 1)."""
+    local = box.matrix_world.inverted() @ point
+    scale = box.matrix_world.to_scale()
+    return all(abs(local[i]) * abs(scale[i]) <= 50.0 * abs(scale[i]) + margin for i in range(3))
 
 
 def _changed(context, obj, kind_name, change) -> None:

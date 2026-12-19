@@ -40,18 +40,19 @@ def box_spec(cost):
     return resources.encode_entity_spec(resources.EntitySpec([component]))
 
 
-def statics():
-    """A level with one chain shared by every game: two rounds, then one that repeats."""
+def statics(powered=0):
+    """A level with one chain shared by every game: two rounds, then one that repeats (each with
+    *powered* powered zombies)."""
     first, second, last = iw_hash('wave1'), iw_hash('wave2'), iw_hash('wave3')
     waves = [
         (game.WAVE_CLASSES[0], first, {'class': 'CWave', 'm_ZombieCount': 6, 'm_MaxActive': 6,
-                                        'm_ZombieHealth': 150}, second),
+                                        'm_ZombieHealth': 150, 'm_PoweredZombieCount': powered}, second),
         (game.WAVE_CLASSES[0], second, {'class': 'CWave', 'm_ZombieCount': 10, 'm_MaxActive': 8,
-                                         'm_ZombieHealth': 250}, last),
+                                         'm_ZombieHealth': 250, 'm_PoweredZombieCount': powered}, last),
         (game.WAVE_CLASSES[1], last, {'class': 'CWaveRepeatable', 'm_ZombieCount': 20,
                                        'm_MaxActive': 10, 'm_ZombieCountMultiplier': 1.5,
                                        'm_ZombieHealth': 300, 'm_ZombieHealthMultiplier': 2.0,
-                                       'm_StartingWave': 3}, 0),
+                                       'm_StartingWave': 3, 'm_PoweredZombieCount': powered}, 0),
         (game.WAVE_CLASSES[2], iw_hash('dogs'), {'class': 'CWaveSpeciality', 'm_HellhoundWave': True,
                                                   'm_players2ZombieNumber': [6, 12, 16, 18],
                                                   'm_ZombieTypes': [iw_hash('zombie_dog')], 'm_healthBase': [300],
@@ -90,6 +91,35 @@ class Rounds(unittest.TestCase):
             game.apply({'rounds': {'sets': [], 'modes': game.default_modes()}}, Path(temp),
                        {'mymap_statics.group.bin': level}, 'mymap')
         self.assertEqual(group.encode(level), before)
+
+    def test_crawlers_off_on_a_new_map_on_for_a_shipped_one(self):
+        def powered(level):
+            return [w['m_PoweredZombieCount'] for w in game.read_rounds(level)['chains']['normal']]
+
+        self.assertFalse(game.crawlers({}, inherit=False))
+        self.assertTrue(game.crawlers({}, inherit=True))
+        self.assertTrue(game.crawlers({'level': {'crawlers': True}}, inherit=False))
+        # A new map with a From above spawn keeps them; turned off, they stay off.
+        self.assertTrue(game.crawlers({}, inherit=False, crawler_spawn=True))
+        self.assertFalse(game.crawlers({'level': {'crawlers': False}}, False, crawler_spawn=True))
+        with tempfile.TemporaryDirectory() as temp:
+            for data, inherit, spawn, expected in (
+                    ({}, False, False, [0, 0, 0]), ({}, True, False, [2, 2, 2]),
+                    ({}, False, True, [2, 2, 2]),
+                    ({'level': {'crawlers': True}}, False, False, [2, 2, 2]),
+                    ({'level': {'crawlers': False}}, True, False, [0, 0, 0]),
+                    ({'level': {'crawlers': False}}, False, True, [0, 0, 0])):
+                level = statics(powered=2)
+                game.apply(data, Path(temp), {'mymap_statics.group.bin': level}, 'mymap',
+                           inherit=inherit, crawler_spawn=spawn)
+                self.assertEqual(powered(level), expected, (data, inherit, spawn))
+
+    def test_a_world_finds_a_crawler_spawn_inside_a_prefab(self):
+        from bozkit import world
+        spawn = world.Prefab('Hole', piece=game.CRAWLER_PIECE)
+        self.assertFalse(world.World().has_piece(game.CRAWLER_PIECE))
+        self.assertTrue(world.World(prefabs=[world.Prefab('Room', parts=[spawn])])
+                        .has_piece(game.CRAWLER_PIECE))
 
     def test_a_set_for_some_modes_the_base_for_the_rest(self):
         level = statics()
@@ -266,6 +296,33 @@ class Encodings(unittest.TestCase):
         back = native.decode_etc1(blocks, width, height)
         error = sum(abs(back[i * 4 + c] - rgb[i * 3 + c]) for i in range(width * height) for c in range(3))
         self.assertLess(error / (width * height * 3), 12)
+
+
+class DefaultFog(unittest.TestCase):
+    def fogs(self, target):
+        return {r.in_group_hash: r.body for t in target.types() if t.class_hash == game.FOG_CONFIG
+                for r in t.resources}
+
+    def test_added_under_the_map_name(self):
+        target = statics()
+        groups = {'mymap_statics.group.bin': target}
+        self.assertEqual(game.add_default_fog(groups, 'mymap'), ['mymap', 'mymap_lowend'])
+        fogs = self.fogs(target)
+        self.assertEqual(set(fogs), {iw_hash('mymap'), iw_hash('mymap_lowend')})
+        body = fogs[iw_hash('mymap')]
+        self.assertEqual(len(body), 52)
+        self.assertEqual(struct.unpack('<13I', body), (0, 0, 0, 3) + (55, 4000, 0) * 3)
+        self.assertEqual(game.add_default_fog(groups, 'mymap'), [])   # twice: nothing more
+        self.assertEqual(len(self.fogs(target)), 2)
+        self.assertEqual(self.fogs(group.parse(group.encode(target))), fogs)
+
+    def test_own_fog_stays(self):
+        target = statics()
+        own = group.Group(bytes((0x3D, 0, 0, 0, 0, 0)), [group.Section(group.RESOURCES, b'', [
+            group.ResourceType(game.FOG_CONFIG, 1, 1, [group.Resource(None, iw_hash('mymap'), b'x' * 52)])])])
+        groups = {'mymap_statics.group.bin': target, 'mymap.group.bin': own}
+        self.assertEqual(game.add_default_fog(groups, 'mymap'), ['mymap_lowend'])
+        self.assertNotIn(iw_hash('mymap'), self.fogs(target))
 
 
 if __name__ == '__main__':

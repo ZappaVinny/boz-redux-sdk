@@ -37,6 +37,8 @@ Weapon.clip = live("clip")
 Weapon.reserve = live("reserve")
 Weapon.clip_size = live("clip_size")
 Weapon.reserve_size = live("reserve_size")
+--- True for a Pack-a-Punched weapon, one another weapon upgrades into (false while the player lacks it).
+Weapon.upgraded = live("upgraded", false)
 --- Sets the clip and reserve.
 Weapon.set_ammo = live("set_ammo", false)
 --- Rounds per minute, and setting it.

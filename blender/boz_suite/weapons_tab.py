@@ -459,17 +459,51 @@ class BOZ_OT_weapon_import(Operator):
         if not self.choice:
             return {"CANCELLED"}
         level, _, name = self.choice.partition(":")
-        source = link.source_dir()
-        index = project_index(context)
-        if level != base_level(context):
-            if game_weapon(base_level(context), name) is not None:
-                self.report({"WARNING"}, f"This map has its own {name}: added that one")
-            else:
-                wp.save_def(source, wp.WeaponDef(name, "", level))
-        wp.save_index(source, index + [name])
-        clear_caches()
+        if level != base_level(context) and game_weapon(base_level(context), name) is not None:
+            self.report({"WARNING"}, f"This map has its own {name}: added that one")
+        _add_game_weapons(context, [(level, name)])
         refresh_list(context, keep=name)
         refresh_fields(context)
+        return {"FINISHED"}
+
+
+def _add_game_weapons(context, chosen: list[tuple[str, str]]) -> None:
+    """List game weapons (level, name) in the project; another map's is copied from that map
+    unless this map has one of the same name."""
+    source = link.source_dir()
+    base = base_level(context)
+    for level, name in chosen:
+        if level != base and game_weapon(base, name) is None:
+            wp.save_def(source, wp.WeaponDef(name, "", level))
+    wp.save_index(source, project_index(context) + [name for _, name in chosen])
+    clear_caches()
+
+
+class BOZ_OT_weapon_import_all(Operator):
+    bl_idname = "boz.weapon_import_all"
+    bl_label = "Import all"
+    bl_description = ("Add every game weapon the project does not list yet: this map's, then "
+                      "the other maps' (copied with their models and animations)")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        listed = set(project_index(context))
+        base = base_level(context)
+        chosen = []
+        for level in [base] + [m for m in maps.WITH_WEAPONS if m != base]:
+            for weapon in level_weapons(level):
+                if weapon.name not in listed and wp.is_gun(weapon):
+                    listed.add(weapon.name)
+                    chosen.append((level, weapon.name))
+        if not chosen:
+            self.report({"INFO"}, "Every weapon is listed already")
+            return {"CANCELLED"}
+        _add_game_weapons(context, chosen)
+        refresh_list(context)
+        refresh_fields(context)
+        self.report({"INFO"}, f"Added {len(chosen)} weapons")
         return {"FINISHED"}
 
 
@@ -641,41 +675,44 @@ class BOZ_PoolItem(PropertyGroup):
 _stock_pools: list = []   # [set of the game's own box pools] once read
 
 
-def box_pool(context, chosen: list[str]) -> tuple[list[str], bool]:
-    """(the weapons a mystery box with the pool *chosen* rolls, whether that is the map's
-    default), as the build makes it (weapons.limit_box_pools): the game's own pool, or one with
-    none of the listed weapons, rolls every listed weapon but the starting one; a pool of your
-    own keeps its listed weapons. Without a list the pool is kept."""
+POOL_KEY = "boz_f:CMysteryBox.m_Weapons"   # a box's own pool (older projects)
+
+
+def map_pool(context) -> tuple[list[str], bool]:
+    """(the weapons every mystery box of the map rolls, whether that is the default), as the
+    build makes it (weapons.shared_box_pool): the Game tab's pool kept to the listed weapons;
+    without one, older projects' own box pools merged; else every listed weapon but the start."""
     index = list(project_index(context))
-    if not index:
-        return chosen, False
+    source = link.source_dir()
+    try:
+        pool = wp.load_box_pool(source) if source else None
+    except wp.WeaponError:
+        pool = None
     if not _stock_pools:
         from . import game
         pack = game.game_pack()
         _stock_pools.append(wp.stock_box_pools(pack) if pack is not None else set())
-    start = wp.hash_of(start_weapon()[0])
-    default = [name for name in index if wp.hash_of(name) != start] or index
-    listed = {wp.hash_of(name) for name in index}
-    kept = [name for name in chosen if wp.hash_of(name) in listed]
-    if frozenset(wp.hash_of(name) for name in chosen) in _stock_pools[0] or not kept:
-        return default, True
-    return kept, False
+    own, names = [], {wp.hash_of(n): n for n in index}
+    for obj in link.map_scene().objects:
+        chosen = [n for n in str(obj.get(POOL_KEY, "")).split(",") if n]
+        hashes = [wp.hash_of(n) for n in chosen]
+        names.update(zip(hashes, chosen))
+        if hashes and frozenset(hashes) not in _stock_pools[0]:
+            own.append(hashes)
+    shared = wp.shared_box_pool(index, start_weapon()[0], pool, own) or []
+    return [names.get(h, f"0x{h:08x}") for h in shared], pool is None and not own
 
 
 class BOZ_OT_box_pool(Operator):
     bl_idname = "boz.box_pool"
     bl_label = "Mystery box weapons"
-    bl_description = "Choose the weapons this mystery box rolls (the project's weapons)"
+    bl_description = "Choose the weapons the mystery boxes roll: one pool for every box (the project's weapons)"
     bl_options = {"REGISTER", "UNDO"}
 
     def invoke(self, context, event):
-        from . import convert
-        obj = context.object
-        if obj is None:
+        if link.source_dir() is None:
             return {"CANCELLED"}
-        key = convert.FIELD_PREFIX + "CMysteryBox.m_Weapons"
-        rolled, _default = box_pool(context, [n for n in str(obj.get(key, "")).split(",") if n])
-        chosen = {wp.hash_of(n) for n in rolled}
+        chosen = {wp.hash_of(n) for n in map_pool(context)[0]}
         items = context.window_manager.boz_pool_items
         items.clear()
         for name, label, _desc in weapon_items(context, include_none=False, listed_only=True):
@@ -689,10 +726,12 @@ class BOZ_OT_box_pool(Operator):
             column.prop(item, "enabled", text=item.label)
 
     def execute(self, context):
-        from . import convert
-        obj = context.object
         chosen = [i.name for i in context.window_manager.boz_pool_items if i.enabled]
-        obj[convert.FIELD_PREFIX + "CMysteryBox.m_Weapons"] = ",".join(chosen)
+        wp.save_box_pool(link.source_dir(), chosen)
+        # The boxes' own pools of older projects are replaced by the map's.
+        for obj in link.map_scene().objects:
+            if POOL_KEY in obj:
+                del obj[POOL_KEY]
         return {"FINISHED"}
 
 
@@ -769,6 +808,7 @@ class BOZ_PT_weapons(_WeaponsPanel, Panel):
         column.operator(BOZ_OT_weapons_refresh.bl_idname, text="", icon="FILE_REFRESH")
         row = layout.row(align=True)
         row.operator(BOZ_OT_weapon_import.bl_idname, icon="IMPORT")
+        row.operator(BOZ_OT_weapon_import_all.bl_idname, icon="IMPORT")
         row.operator(BOZ_OT_weapon_new.bl_idname, icon="DUPLICATE")
         layout.label(text="Pencil: changed. Plus: new. Arrow: from another map.", icon="INFO")
 
@@ -1018,7 +1058,7 @@ class BOZ_PT_weapon_icon(_WeaponsPanel, Panel):
 GROUP_PANELS = [_make_group_panel(group, index) for index, group in enumerate(wp.GROUPS)]
 
 CLASSES = (BOZ_WeaponField, BOZ_WeaponItem, BOZ_PoolItem, BOZ_OT_box_pool, BOZ_UL_weapons,
-           BOZ_OT_weapon_import, BOZ_OT_weapon_new, BOZ_OT_weapon_remove, BOZ_OT_weapon_reset,
+           BOZ_OT_weapon_import, BOZ_OT_weapon_import_all, BOZ_OT_weapon_new, BOZ_OT_weapon_remove, BOZ_OT_weapon_reset,
            BOZ_OT_weapon_field_help, BOZ_OT_weapon_script_new, BOZ_OT_weapon_script_open,
            BOZ_OT_weapon_script_clear, BOZ_OT_weapon_start, BOZ_OT_weapons_refresh,
            BOZ_OT_weapon_icon_image, BOZ_OT_weapon_icon_reset,

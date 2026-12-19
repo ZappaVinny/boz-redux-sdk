@@ -66,7 +66,10 @@ def _default(text: str | None, type_name: str):
 # Settings a prefab of yours with a class of its own has without a script (its script adds more).
 PIECE_SETTINGS = {
     'teleporter': (Property('wait', 'seconds', 2.0, 'Time at the stop-over'),
-                   Property('cooldown', 'seconds', 30.0, 'Wait between uses')),
+                   Property('cooldown', 'seconds', 30.0, 'Wait between uses'),
+                   Property('depart_sound', 'sound', '', 'Plays where a player sets off (none when empty)'),
+                   Property('arrive_sound', 'sound', '', 'Plays where a player arrives (none when empty)')),
+    'dropdown': (Property('zombies', 'bool', True, 'Zombies jump down here too'),),
 }
 
 
@@ -122,6 +125,22 @@ def parse_links(text: str) -> list:
         label = ' '.join(q or p for q, p in _TOKEN.findall(rest))
         out.append(links.script_kind(name, kind, count == 'many', label))
     return out
+
+
+_PARENT = re.compile(r'\bboz\.([A-Za-z_][A-Za-z0-9_]*)\s*:\s*extend\s*\(')
+
+
+def parent_class(text: str) -> str:
+    """The boz class a script's class extends (``boz.Debris:extend(...)`` is "Debris"), or ''."""
+    found = _PARENT.search(text)
+    return found.group(1) if found else ''
+
+
+def read_parent_class(path: str | Path) -> str:
+    try:
+        return parent_class(Path(path).read_text(encoding='utf-8'))
+    except OSError:
+        return ''
 
 
 def read_links(path: str | Path) -> list:
@@ -233,6 +252,7 @@ OBJECT_CLASSES = (
     ('Debris', 'Debris', USE_HOOK + _after('on_opened', 'player', 'It opened.')),
     ('Teleporter', 'Teleporter', USE_HOOK + _after('on_teleported', 'player', 'A player set off.')
      + _after('on_arrived', 'player', 'A player arrived.')),
+    ('Dropdown', 'Dropdown', _after('on_dropped', 'player', 'A player came down it.')),
     ('Perk', 'Perk machine', USE_HOOK + _after('on_bought', 'player, perk', 'A player bought it.')),
     ('MysteryBox', 'Mystery box',
      USE_HOOK + _after('on_spun', 'player', 'A player spun it.')

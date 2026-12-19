@@ -179,3 +179,138 @@ def sprites_for(effect: dict, project_root: Path) -> list:
         out.append([image.crop(((i % columns) * w, (i // columns) * h, (i % columns + 1) * w,
                                 (i // columns + 1) * h)) for i in range(frames)] if frames > 1 else [image])
     return out
+
+
+# Game effects made of models (dog-spawn: a lightning bolt, a flash and sparks, all flat cards) --
+
+NO_TURN, FACES_VIEW, TURNS_UPRIGHT = 0, 1, 2   # CIsRenderableModel m_Billboard / m_BillboardXZ
+
+
+@dataclass
+class ModelPiece:
+    model: int
+    position: tuple          # game units, relative to the effect
+    rotation: tuple          # x, y, z, w
+    turn: int                # NO_TURN, FACES_VIEW or TURNS_UPRIGHT (about the vertical only)
+
+
+def model_pieces(spec) -> tuple[float, list[ModelPiece]]:
+    """(lifetime in ms, the models it draws) of an effect spec made of models; ([], 0) parts
+    when it draws none."""
+    from . import reflect, spec_fields
+    from .hashing import iw_hash
+
+    lifetime = 0.0
+    for component in spec.components:
+        if component.blob is not None and component.blob.class_hash == iw_hash('CLifetime'):
+            found = spec_fields.prop(component.blob, 'lifetime')
+            value = reflect.typed_value(found) if found else None
+            if isinstance(value, (int, float)):
+                lifetime = float(value)
+    pieces = []
+
+    def walk(item, offset):
+        position, rotation, _scale = spec_fields.local_transform(item)
+        at = tuple(offset[i] + position[i] for i in range(3))
+        model = spec_fields.model_reference(item)
+        if model:
+            turn = NO_TURN
+            for component in item.components:
+                blob = component.blob
+                if blob is not None and blob.class_hash == spec_fields.RENDERABLE_MODEL:
+                    if spec_fields.value(blob, 'm_Billboard', False):
+                        turn = FACES_VIEW
+                    elif spec_fields.value(blob, 'm_BillboardXZ', False):
+                        turn = TURNS_UPRIGHT
+            pieces.append(ModelPiece(model, at, tuple(rotation), turn))
+        for _cls, _reserved, child in item.children:
+            walk(child, at)
+
+    walk(spec, (0.0, 0.0, 0.0))
+    return lifetime, pieces
+
+
+TICKS_PER_SECOND = 30   # the renderer's frame counter a material's cells step with
+
+
+def material_cels(material) -> dict | None:
+    """A material's texture-cell animation, or None: {"count", "across", "width", "height"
+    (texels), "period" (ticks per cell)}. CIwMaterial::Serialise writes a has-animation byte
+    after the textures, then the animation's flags, count, cells across, cell width and height
+    and period (FUN_4a2bfca8); every rendered frame the game moves on period by period
+    (FUN_4a2768d4) and offsets the UVs by the cell (FUN_4a27e63c)."""
+    trailer = getattr(material, 'trailer', b'') or b''
+    if getattr(material, 'same_as_default', True) or len(trailer) < 7 or trailer[0] != 1:
+        return None
+    flags, count, across, width, height, period = trailer[1:7]
+    if count < 2 or flags & 1:
+        return None
+    return {'count': count, 'across': max(1, across), 'width': width, 'height': height,
+            'period': max(1, period)}
+
+
+def cel_offset(cels: dict, seconds: float) -> tuple[float, float]:
+    """The UV offset (native, v down) of a cell animation *seconds* after it starts."""
+    cell = int(seconds * TICKS_PER_SECOND) // cels['period'] % cels['count']
+    width, height = cels['texture_size']
+    return (cell % cels['across'] * cels['width'] / width,
+            cell // cels['across'] * cels['height'] / height)
+
+
+def model_preview(models, group_path: str, spec_hash: int, folder: Path) -> dict | None:
+    """What the editor's preview draws of a game effect made of models: {"lifetime": ms,
+    "pieces": [{"position", "rotation", "turn", "parts": [{"texture": png path, "corners":
+    [(x, y, z) game units, ...], "uvs": [...]} per material]}]}, the textures written into
+    *folder*. None when the effect draws no models. *models*: world_compile.GameModels."""
+    from . import levels, native, png, resources
+    from .blender_scene import model_materials
+    from .effects import ENTITY_SPEC
+
+    body = models.find(ENTITY_SPEC, spec_hash, models.map_paths(group_path))
+    if body is None:
+        return None
+    lifetime, pieces = model_pieces(resources.decode_entity_spec(body))
+    if not pieces:
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for piece in pieces:
+        try:
+            found = models.resources(group_path, piece.model)
+            model_body = found[levels.MODEL][0][1]
+            model = native.decode_model(model_body)
+        except (ValueError, IndexError, KeyError):
+            continue
+        materials = dict(found[levels.MATERIAL])
+        textures = dict(found[levels.TEXTURE])
+        order = model_materials(model_body, set(materials))
+        written, cels = {}, {}
+        for material_hash in order:
+            try:
+                material = native.decode_material(materials[material_hash])
+                texture_hash = material.textures[0]
+                decoded = native.decode_texture_rgba(textures[texture_hash])
+            except (ValueError, IndexError, KeyError):
+                continue
+            target = folder / f'{texture_hash:08x}.png'
+            if not target.exists():
+                target.write_bytes(png.write_rgba(decoded.width, decoded.height, decoded.rgba))
+            written[material_hash] = str(target)
+            cel = material_cels(material)
+            if cel:
+                cels[str(target)] = dict(cel, texture_size=[decoded.width, decoded.height])
+        parts: dict[str, dict] = {}
+        for index, triangle in enumerate(model.triangles):
+            slot = model.face_materials[index] if index < len(model.face_materials) else 0
+            texture = written.get(order[slot]) if slot < len(order) else None
+            if texture is None:
+                continue
+            part = parts.setdefault(texture, {'texture': texture, 'corners': [], 'uvs': [],
+                                              'cels': cels.get(texture)})
+            for corner in triangle:
+                part['corners'].append(tuple(float(c) for c in model.vertices[corner]))
+                part['uvs'].append(tuple(model.uvs[corner]) if corner < len(model.uvs) else (0.0, 0.0))
+        if parts:
+            out.append({'position': piece.position, 'rotation': piece.rotation, 'turn': piece.turn,
+                        'parts': list(parts.values())})
+    return {'lifetime': lifetime or 1000.0, 'pieces': out} if out else None

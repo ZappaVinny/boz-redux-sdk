@@ -719,6 +719,7 @@ def load_level(context) -> None:
         scene.boz_game_loading = (data.get("level") or {}).get("loading_image", "")
         scene.boz_game_map_picture = (data.get("level") or {}).get("map_picture", "")
         scene.boz_game_behaves_like = (data.get("level") or {}).get("behaves_like", "") or "none"
+        scene.boz_game_crawlers = game.crawlers(data, scene.boz.inherit, has_crawler_spawn(scene))
     finally:
         _state["loading"] = False
 
@@ -741,6 +742,52 @@ def _level_changed(self, context):
     if not level:
         data.pop("level", None)
     save(data)
+
+
+def _crawlers_changed(self, context):
+    if _state["loading"]:
+        return
+    scene = link.map_scene()
+    data = load()
+    level = data.setdefault("level", {})
+    if scene.boz_game_crawlers == bool(scene.boz.inherit or has_crawler_spawn(scene)):
+        level.pop("crawlers", None)        # the default for this map
+    else:
+        level["crawlers"] = scene.boz_game_crawlers
+    if not level:
+        data.pop("level", None)
+    save(data)
+
+
+def has_crawler_spawn(scene) -> bool:
+    """Whether the map has a From above zombie spawn (the only kind crawlers come from)."""
+    return any(obj.get("boz_piece") == game.CRAWLER_PIECE for obj in scene.objects)
+
+
+def _reload_level_later():
+    try:
+        load_level(bpy.context)
+    except Exception as exc:  # the tab still offers its refresh button
+        print(f"boz_suite: game tab: {exc}")
+    return None
+
+
+def draw_crawlers(layout, scene) -> None:
+    """Crawlers after the power, and the warning when nothing can spawn them."""
+    spawn = has_crawler_spawn(scene)
+    if _state.get("crawler_spawn") != spawn:
+        # A From above spawn came or went: the default follows it (drawing cannot set it).
+        _state["crawler_spawn"] = spawn
+        bpy.app.timers.register(_reload_level_later, first_interval=0.0)
+    row = layout.row(align=True)
+    row.prop(scene, "boz_game_crawlers")
+    if scene.boz_game_crawlers and not spawn:
+        column = layout.column(align=True)
+        column.alert = True
+        column.label(text="No From above zombie spawn: once the power is on, rounds with "
+                          "crawlers never end", icon="ERROR")
+        column.label(text="Place a Zombie spawn with Type From above, or turn crawlers off",
+                     icon="BLANK1")
 
 
 def _display_name_changed(self, context):
@@ -1388,6 +1435,7 @@ class BOZ_PT_game_rounds(_GamePanel, Panel):
             layout.operator(BOZ_OT_game_refresh.bl_idname, icon="FILE_REFRESH")
             return
         data = load()
+        draw_crawlers(layout, scene)
         # The modes table: which rounds each mode plays.
         box = layout.box()
         box.label(text="Modes: which rounds each one plays", icon="COMMUNITY")
@@ -1472,6 +1520,8 @@ def draw_round(layout, scene, entry):
              icon="TRIA_DOWN" if scene.boz_game_advanced else "TRIA_RIGHT", emboss=False)
     if scene.boz_game_advanced:
         column = box.column(align=True)
+        if not scene.boz_game_crawlers:
+            column.label(text="Crawlers after the power are off: powered zombies stay 0", icon="INFO")
         for name in ("m_StartingZombies", "m_ZombieType", "m_PoweredZombieCount",
                      "m_PoweredZombieType", "m_PoweredZombieHealthMult", "m_FogConfig"):
             field(column, name)
@@ -1615,7 +1665,12 @@ class BOZ_PT_game_box(_GamePanel, Panel):
         column = layout.column(align=True)
         for name, (_label, stock) in game.BOX_FIELDS.items():
             value_row(column, "boz_game_economy", form, "box_" + name, stock)
-        layout.label(text="The weapons it gives: the Weapons tab's box pool", icon="MOD_PHYSICS")
+        from . import weapons_tab
+        rolled, default = weapons_tab.map_pool(context)
+        row = layout.row()
+        row.label(text=f"Weapons (every box): {len(rolled)}" + (" (the map's list)" if default else ""),
+                  icon="MOD_PHYSICS")
+        row.operator(weapons_tab.BOZ_OT_box_pool.bl_idname, text="Edit…")
         _problems(layout, ("Mystery box",))
 
 
@@ -1702,6 +1757,11 @@ SCENE_PROPS = {
         items=[("none" if k == "" else k, "None" if k == "" else f"Uses {v.split(':')[0]}'s", v)
                for k, v in game.BEHAVES_LIKE.items()],
         description="Some game code checks the map's name: answer those checks as this map"),
+    "boz_game_crawlers": lambda: BoolProperty(
+        name="Crawlers after the power", update=_crawlers_changed,
+        description="Once the power is on, rounds add their powered zombies (Kino's crawlers). "
+                    "They drop in only at From above zombie spawns. Off by default on a new map, "
+                    "on for an edited shipped map"),
     "boz_game_power_on": lambda: BoolProperty(
         name="Power on at the start", update=_level_changed,
         description="The power is already on when the map starts"),

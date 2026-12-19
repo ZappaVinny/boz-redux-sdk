@@ -242,5 +242,36 @@ class WeaponSounds(unittest.TestCase):
         self.assertEqual(sound._resources(back, sound.SPEC)[own][-4:], struct.pack('<I', own))
 
 
+class EmitterSounds(unittest.TestCase):
+    """Sound emitters sharing a sound get the map's own copy with room for all of them."""
+
+    def test_shared_sound_gets_a_copy(self):
+        from bozkit import world
+        fire = iw_hash('fire')
+
+        def emitter(name, sound_name):
+            return world.Prefab(name, source='0x00000001', piece='sound_emitter',
+                                fields={sound.EMITTER_FIELD: sound_name})
+        alone = emitter('Radio', 'radio_loop')
+        barrels = [emitter(f'Barrel_{i}', 'FIRE') for i in range(5)]
+        layout = world.World(prefabs=[alone, world.Prefab('Group', parts=barrels)])
+        counts = sound.share_emitter_sounds(layout)
+        self.assertEqual(counts, {'FIRE': 5})
+        copy_name = f'{sound.EMITTER_COPY}{fire:08x}'
+        self.assertEqual({b.fields[sound.EMITTER_FIELD] for b in barrels}, {copy_name})
+        self.assertEqual(alone.fields[sound.EMITTER_FIELD], 'radio_loop')   # used once: as it is
+
+        shared = group.encode(make_group([rtype(sound.SPEC, [(fire, spec_body(0x99))])]))
+        statics = make_group([rtype(sound.SPEC, [])])
+        groups = {'map_statics.group.bin': statics}
+        sound.add_emitter_copies({sound.SHARED_GROUP: shared}.__getitem__, groups, 'map', counts)
+        made = sound._resources(statics, sound.SPEC)[iw_hash(copy_name)]
+        spec = sound.decode_spec(made)
+        self.assertEqual((spec.polyphony, spec.data), (5, 0x99))
+        with self.assertRaises(sound.SoundError):
+            sound.add_emitter_copies({sound.SHARED_GROUP: shared}.__getitem__, groups, 'map',
+                                     {'no_such_sound': 2})
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1124,6 +1124,10 @@ class LearnPage(QWidget):
         docs = sdkhome.sdk_root() / 'docs'
         entries = [('Introduction', docs / 'README.md'),
                    ('Getting started', docs / 'getting-started.md'),
+                   ('Blender basics', docs / 'blender-basics.md'),
+                   ('Your first full map', docs / 'first-full-map.md'),
+                   ('Troubleshooting', docs / 'troubleshooting.md'),
+                   ('Glossary', docs / 'glossary.md'),
                    ('How a map works', docs / 'how-a-map-works.md'),
                    ('Prefabs', docs / 'prefabs.md'),
                    ('Game prefabs', docs / 'game-prefabs.md'),

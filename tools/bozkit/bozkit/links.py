@@ -18,8 +18,10 @@ from dataclasses import dataclass
 # by their editor role (model, volume, prefab). 'door' also covers debris (a door of yours).
 OBJECT_KINDS = ('perk', 'door', 'barricade', 'trap', 'trap_switch', 'power_switch', 'mystery_box',
                 'pack_a_punch', 'wall_buy', 'zombie_spawn', 'player_spawn', 'volume', 'zone',
-                'sector', 'teleporter', 'model', 'prefab', 'any')
-PIECE_KINDS = {'debris': 'door', 'teleporter': 'teleporter'}   # prefabs of yours with a kind of their own
+                'sector', 'teleporter', 'dropdown', 'model', 'prefab', 'any')
+PIECE_KINDS = {'debris': 'door', 'teleporter': 'teleporter', 'dropdown': 'dropdown'}   # prefabs of yours with a kind of their own
+# A prefab of yours whose script extends one of these classes is that kind too (a door of yours).
+SCRIPT_KINDS = {'Debris': 'door'}
 _COMPONENT_KINDS = (('CTrapSwitch', 'trap_switch'), ('CTrap', 'trap'), ('CPerk', 'perk'),
                     ('CDoor', 'door'), ('CBarricade', 'barricade'),
                     ('CPowerSwitch', 'power_switch'), ('CMysteryBox', 'mystery_box'),
@@ -80,8 +82,12 @@ KINDS = (
     Kind('spawns', 'Window spawns', frozenset({'barricade'}), frozenset({'zombie_spawn'}),
          many=True, piece='zombie_window', default='none'),
     # A link to any box of a zone opens the whole zone (world_compile writes the areas' names).
-    Kind('zones', 'Opens zones', frozenset({'door'}), frozenset({'zone'}),
+    # A dropdown (boz.Dropdown) opens its zones when a player comes down it.
+    Kind('zones', 'Opens zones', frozenset({'door', 'dropdown'}), frozenset({'zone'}),
          (('CDoor', 'm_AreasUnlock'),), many=True, default='none'),
+    # The zone a zombie spawn wakes with (world_compile lists it in that zone's area).
+    Kind('zone', 'Zone', frozenset({'zombie_spawn'}), frozenset({'zone'}),
+         default='the zone box it stands in, else the starting zone'),
     # A teleporter of yours (boz.Teleporter): where it sends players, and where they stop on the way.
     Kind('destination', 'Destination', frozenset({'teleporter'}), frozenset({'any'}),
          default='none: it does nothing'),

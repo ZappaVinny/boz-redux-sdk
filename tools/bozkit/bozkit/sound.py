@@ -804,3 +804,57 @@ def apply(source: Path, read, groups: dict, level: str, map_name: str) -> list[s
                         r.body = made[name]
         patched.add(target)
     return sorted(patched)
+
+
+EMITTER_FIELD = 'CSoundEmitter.soundName'
+EMITTER_COPY = 'boz_emit_'
+
+
+def share_emitter_sounds(world) -> dict[str, int]:
+    """Sound emitters (toolkit piece) sharing one sound: a sound plays at most its polyphony at
+    once (3 for most), and an emitter holds its sound all match, near or far, so the 4th emitter
+    of a sound stays silent (which ones changes per match). Points every emitter of a sound used
+    more than once at the map's own copy of it (add_emitter_copies). Returns {sound name: emitter
+    count} for the copies to make."""
+    from . import world as world_module
+    users: dict[int, list] = {}
+    names: dict[int, str] = {}
+    for _full, item in world_module.walk(world.prefabs):
+        if not isinstance(item, world_module.Prefab) or item.piece != 'sound_emitter':
+            continue
+        name = str(item.fields.get(EMITTER_FIELD) or item.settings.get(EMITTER_FIELD) or '').strip()
+        if not name:
+            continue
+        value = int(name, 16) if name.lower().startswith('0x') else iw_hash(name)
+        users.setdefault(value, []).append(item)
+        names.setdefault(value, name)
+    out = {}
+    for value, items in users.items():
+        if len(items) < 2:
+            continue
+        copy_name = f'{EMITTER_COPY}{value:08x}'
+        for item in items:
+            item.fields = dict(item.fields, **{EMITTER_FIELD: copy_name})
+        out[names[value]] = len(items)
+    return out
+
+
+def add_emitter_copies(read, groups: dict, map_name: str, counts: dict[str, int]) -> None:
+    """The map's own copies of shared emitter sounds (share_emitter_sounds): the spec (the
+    project's own sound, imported_<name>, or the game's) with room for every emitter at once."""
+    from . import group as group_module
+    if not counts:
+        return
+    target = groups.get(f'{map_name}_statics.group.bin')
+    if target is None:
+        raise SoundError(f'the map has no {map_name}_statics group for its emitter sounds')
+    own = _resources(target, SPEC)
+    shared = _resources(group_module.read_parsed(read, SHARED_GROUP), SPEC)
+    for name, count in counts.items():
+        value = int(name, 16) if name.lower().startswith('0x') else iw_hash(name)
+        body = own.get(value) or own.get(iw_hash(IMPORTED + name)) or shared.get(value)
+        if body is None or len(body) < 48:
+            raise SoundError(f'sound emitters: no sound {name!r} (Audio tab, or a game sound)')
+        polyphony = max(struct.unpack_from('<H', body, 31)[0], count)
+        copied = body[:31] + struct.pack('<H', polyphony) + body[33:]
+        add_resource(target, SPEC, iw_hash(f'{EMITTER_COPY}{value:08x}'), copied, SPEC_SOUND)

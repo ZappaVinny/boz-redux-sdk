@@ -215,46 +215,109 @@ def decode_pvrtc4(data: bytes, width: int, height: int) -> bytes:
     return numpy.clip(numpy.rint(out), 0, 255).astype(numpy.uint8).tobytes()
 
 
+def _etc1_halves(flip: int):
+    """(y, x) of the 8 texels of each half of a block: left/right, or top/bottom when flipped."""
+    if flip:
+        return [[(y, x) for y in range(half * 2, half * 2 + 2) for x in range(4)] for half in range(2)]
+    return [[(y, x) for y in range(4) for x in range(half * 2, half * 2 + 2)] for half in range(2)]
+
+
+def _etc1_fit(texels, colours, modifiers):
+    """For texels (k, 8, 3) and candidate base colours (k, C, 3, already 8-bit): the error
+    (k, C), best table (k, C) and texel indices (k, C, 8) of each candidate."""
+    import numpy
+    tried = numpy.clip(colours[:, :, None, None, :] + modifiers[None, None, :, :, None], 0, 255)
+    error = ((texels[:, None, :, None, None, :] - tried[:, :, None, :, :, :]) ** 2).sum(axis=-1)
+    index = error.argmin(axis=-1)                       # (k, C, 8, tables)
+    total = error.min(axis=-1).sum(axis=2)              # (k, C, tables)
+    table = total.argmin(axis=-1)                       # (k, C)
+    best = numpy.take_along_axis(total, table[..., None], axis=-1)[..., 0]
+    chosen = numpy.take_along_axis(index, table[:, :, None, None], axis=3)[..., 0]
+    return best, table, chosen
+
+
 def encode_etc1(rgb, width: int, height: int) -> bytes:
     """ETC1 blocks for RGB texels (bytes, width x height x 3; sides multiples of 4), the way
-    decode_etc1 reads them: individual mode, left/right halves, each half's 4-bit colour and
-    the modifier table with the least error. Needs numpy."""
+    decode_etc1 reads them. Each block takes the best of four ways: halves side by side or one
+    above the other, each with two 4-bit colours (individual) or a 5-bit colour and a 3-bit
+    difference (differential, finer steps for smooth pictures such as skies); each half's colour
+    is searched round its mean, then its modifier table and texel indices. Needs numpy."""
     import numpy
     pixels = numpy.frombuffer(bytes(rgb), dtype=numpy.uint8).reshape(height, width, 3).astype(numpy.int32)
-    # (block row, block col, y, x, c) -> blocks of 4 x 4, halves x < 2 and x >= 2
     blocks = pixels.reshape(height // 4, 4, width // 4, 4, 3).transpose(0, 2, 1, 3, 4).reshape(-1, 4, 4, 3)
-    halves = numpy.stack([blocks[:, :, :2, :], blocks[:, :, 2:, :]], axis=1)   # (n, 2, y, x2, c)
-    modifiers = numpy.array(_ETC_MODIFIERS, dtype=numpy.int32)                 # (8, 4)
-    out = bytearray()
-    chunk = 2048
-    for start in range(0, len(halves), chunk):
-        part = halves[start:start + chunk]                                     # (k, 2, 4, 2, 3)
-        flat = part.reshape(part.shape[0], 2, 8, 3)
-        base = numpy.clip(numpy.rint(flat.mean(axis=2) / 17.0), 0, 15).astype(numpy.int32)  # (k, 2, 3)
-        colour = base * 17
-        candidates = numpy.clip(colour[:, :, None, None, :] + modifiers[None, None, :, :, None], 0, 255)
-        error = ((flat[:, :, :, None, None, :] - candidates[:, :, None, :, :]) ** 2).sum(axis=-1)
-        best_index = error.argmin(axis=-1)                                     # (k, 2, 8, tables)
-        best_error = error.min(axis=-1).sum(axis=2)                            # (k, 2, tables)
-        table = best_error.argmin(axis=-1)                                     # (k, 2)
-        k = part.shape[0]
-        chosen = numpy.take_along_axis(best_index, table[:, :, None, None], axis=3)[..., 0]  # (k, 2, 8)
-        for i in range(k):
-            r, g, b = base[i, 0]
-            r2, g2, b2 = base[i, 1]
-            high = (int(r) << 28) | (int(r2) << 24) | (int(g) << 20) | (int(g2) << 16) | \
-                (int(b) << 12) | (int(b2) << 8) | (int(table[i, 0]) << 5) | (int(table[i, 1]) << 2)
-            low = 0
+    modifiers = numpy.array(_ETC_MODIFIERS, dtype=numpy.int32)
+    # The mean's colour and its neighbours along each axis and the diagonals that keep the hue
+    # (as good as all 27 neighbours on skies and textures, in half the time).
+    steps = numpy.array([(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1),
+                         (0, 0, -1), (1, 1, 1), (-1, -1, -1), (1, 1, 0), (-1, -1, 0), (0, 1, 1),
+                         (0, -1, -1), (1, 0, 1), (-1, 0, -1)], dtype=numpy.int32)
+    count = len(blocks)
+    best_error = numpy.full(count, numpy.iinfo(numpy.int64).max, dtype=numpy.int64)
+    best_high = numpy.zeros(count, dtype=numpy.uint64)
+    best_low = numpy.zeros(count, dtype=numpy.uint64)
+    chunk = 256
+    for flip in (0, 1):
+        places = _etc1_halves(flip)
+        ys = numpy.array([[y for y, _x in half] for half in places])
+        xs = numpy.array([[x for _y, x in half] for half in places])
+        bits = (xs * 4 + ys).astype(numpy.uint64)                                # (2, 8)
+        for start in range(0, count, chunk):
+            part = blocks[start:start + chunk]
+            k = len(part)
+            texels = part[:, ys, xs, :]                                          # (k, 2, 8, 3)
+            mean = texels.mean(axis=2)                                           # (k, 2, 3)
+            results = []
+            # Individual: two 4-bit colours, each half on its own.
+            fits = []
             for half in range(2):
-                for n in range(8):
-                    y, x = divmod(n, 2)
-                    x += half * 2
-                    index = int(chosen[i, half, n])
-                    bit = x * 4 + y
-                    low |= (index & 1) << bit
-                    low |= ((index >> 1) & 1) << (bit + 16)
-            out += ((high << 32) | low).to_bytes(8, 'big')
-    return bytes(out)
+                base = numpy.clip(numpy.rint(mean[:, half] / 17.0).astype(numpy.int32)[:, None, :]
+                                  + steps[None], 0, 15)                            # (k, 27, 3)
+                error, table, chosen = _etc1_fit(texels[:, half], base * 17, modifiers)
+                pick = error.argmin(axis=1)
+                rows = numpy.arange(k)
+                fits.append((error[rows, pick], table[rows, pick], chosen[rows, pick], base[rows, pick]))
+            (e1, t1, c1, b1), (e2, t2, c2, b2) = fits
+            high = ((b1[:, 0].astype(numpy.uint64) << 28) | (b2[:, 0].astype(numpy.uint64) << 24) |
+                    (b1[:, 1].astype(numpy.uint64) << 20) | (b2[:, 1].astype(numpy.uint64) << 16) |
+                    (b1[:, 2].astype(numpy.uint64) << 12) | (b2[:, 2].astype(numpy.uint64) << 8))
+            results.append((e1 + e2, high, t1, t2, c1, c2))
+            # Differential: a 5-bit colour and the second within -4..3 of it.
+            def expand(c5):
+                return (c5 << 3) | (c5 >> 2)
+            base = numpy.clip(numpy.rint(mean[:, 0] * 31 / 255.0).astype(numpy.int32)[:, None, :]
+                              + steps[None], 0, 31)
+            error, table, chosen = _etc1_fit(texels[:, 0], expand(base), modifiers)
+            pick = error.argmin(axis=1)
+            rows = numpy.arange(k)
+            e1, t1, c1, b1 = error[rows, pick], table[rows, pick], chosen[rows, pick], base[rows, pick]
+            wanted = numpy.rint(mean[:, 1] * 31 / 255.0).astype(numpy.int32)[:, None, :] + steps[None]
+            second = numpy.clip(b1[:, None, :] + numpy.clip(wanted - b1[:, None, :], -4, 3), 0, 31)
+            error, table, chosen = _etc1_fit(texels[:, 1], expand(second), modifiers)
+            pick = error.argmin(axis=1)
+            e2, t2, c2, b2 = error[rows, pick], table[rows, pick], chosen[rows, pick], second[rows, pick]
+            delta = (b2 - b1) & 7
+            high = ((b1[:, 0].astype(numpy.uint64) << 27) | (delta[:, 0].astype(numpy.uint64) << 24) |
+                    (b1[:, 1].astype(numpy.uint64) << 19) | (delta[:, 1].astype(numpy.uint64) << 16) |
+                    (b1[:, 2].astype(numpy.uint64) << 11) | (delta[:, 2].astype(numpy.uint64) << 8) |
+                    numpy.uint64(2))
+            results.append((e1 + e2, high, t1, t2, c1, c2))
+            for error, high, t1, t2, c1, c2 in results:
+                high = high | (t1.astype(numpy.uint64) << 5) | (t2.astype(numpy.uint64) << 2) | \
+                    numpy.uint64(flip)
+                low = numpy.zeros(k, dtype=numpy.uint64)
+                for half, chosen in enumerate((c1, c2)):
+                    chosen = chosen.astype(numpy.uint64)
+                    for n in range(8):
+                        bit = bits[half, n]
+                        low |= (chosen[:, n] & numpy.uint64(1)) << bit
+                        low |= ((chosen[:, n] >> numpy.uint64(1)) & numpy.uint64(1)) << (bit + numpy.uint64(16))
+                where = slice(start, start + k)
+                better = error < best_error[where]
+                best_error[where] = numpy.where(better, error, best_error[where])
+                best_high[where] = numpy.where(better, high, best_high[where])
+                best_low[where] = numpy.where(better, low, best_low[where])
+    words = (best_high << numpy.uint64(32)) | best_low
+    return words.astype('>u8').tobytes()
 
 
 def replace_cooked_etc1(body: bytes, image) -> bytes:

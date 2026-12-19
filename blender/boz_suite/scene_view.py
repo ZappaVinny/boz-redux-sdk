@@ -29,14 +29,16 @@ LINK_COLOURS = {
     "power": (1.0, 0.95, 0.1, 1.0), "traps": (1.0, 0.15, 0.1, 1.0),
     "siblings": (1.0, 0.55, 0.1, 1.0), "spawns": (0.2, 1.0, 0.3, 1.0),
     "unlocks": (0.1, 0.9, 1.0, 1.0), "member": (0.7, 0.45, 1.0, 1.0),
-    "zones": (0.1, 0.9, 1.0, 1.0),
+    "zones": (0.1, 0.9, 1.0, 1.0), "zone": (0.1, 0.9, 1.0, 1.0),
+    "destination": (1.0, 0.4, 0.9, 1.0), "stop_over": (1.0, 0.4, 0.9, 1.0),
+    "jump": (0.95, 0.95, 0.95, 1.0), "drop": (0.47, 0.78, 1.0, 1.0),
     "trap": (1.0, 0.15, 0.1, 1.0), "sibling": (1.0, 0.55, 0.1, 1.0),   # blend files saved before
 }
 SWITCH_HELP = {
     "boz_show_markers": "Markers for spawns and game objects that draw nothing in the game",
     "boz_show_badges": "Labels over the shipped level's game objects",
     "boz_show_areas": "The shipped level's areas (zones)",
-    "boz_show_volumes": "Volumes: your trigger, use, hit, sector, zone and portal boxes, and the "
+    "boz_show_volumes": "Volumes: your trigger, use, hit, sector and portal boxes, and the "
                         "shipped level's own (pick which with the arrow)",
     "boz_show_collision": "The shipped level's collision",
     "boz_show_portals": "The shipped level's portals (room culling)",
@@ -44,8 +46,9 @@ SWITCH_HELP = {
     "boz_show_navmesh": "The shipped level's navmesh (walkable area)",
 }
 # The Volumes filter: your volume kinds (link.VOLUME_ITEMS) and the shipped level's shapes.
+# Zones are not here: their markers show with the Links filter's Zones (the zoning view).
 VOLUME_KINDS = [("trigger", "Trigger", ""), ("use", "Use", ""), ("hit", "Hit", ""),
-                ("sector", "Sector", ""), ("zone", "Zone", ""), ("portal", "Portal", ""),
+                ("sector", "Sector", ""), ("portal", "Portal", ""),
                 ("lure", "Lure", ""), ("marker", "Marker", ""),
                 ("shipped", "Shipped level", "The shipped level's trigger and collision shapes")]
 # Scene switch -> object kinds it shows.
@@ -60,11 +63,43 @@ SWITCHES = {
 }
 
 
+# The Links filter: groups of link kinds (bozkit.links names); None takes every other kind
+# (links scripts declare).
+LINK_GROUPS = [("power", "Power", {"power"}), ("traps", "Traps", {"traps", "trap"}),
+               ("doors", "Opens with", {"siblings", "sibling"}),
+               ("windows", "Window spawns", {"spawns"}),
+               ("zones", "Zones", {"zones", "zone", "unlocks"}),
+               ("teleport", "Teleporting", {"destination", "stop_over"}),
+               ("jumps", "Zombie jumps", {"jump"}),
+               ("drops", "Dropdowns", {"drop"}),
+               ("scripts", "Script links", None)]
+
+
+def shown_link_kind(scene, kind: str) -> bool:
+    """Whether the Links filter draws links of this kind."""
+    for group, _text, members in LINK_GROUPS:
+        if members is not None and kind in members:
+            return getattr(scene, f"boz_link_{group}", True)
+    return getattr(scene, "boz_link_scripts", True)
+
+
+def draw_link_kinds(layout, scene) -> None:
+    """One checkbox per group of links: any mix can show."""
+    column = layout.column(align=True)
+    column.active = scene.boz_show_links
+    for group, text, _members in LINK_GROUPS:
+        column.prop(scene, f"boz_link_{group}", text=text)
+
+
 def shown_volume_kinds(scene) -> set[str]:
-    """The volume kinds Volumes shows now (none while it is off)."""
-    if not scene.boz_show_volumes:
-        return set()
-    return {kind for kind, _text, _help in VOLUME_KINDS if getattr(scene, f"boz_volume_{kind}")}
+    """The volume kinds shown now: Volumes' kinds (none while it is off), and zone markers unless
+    the Links filter's Zones is unticked (Links itself off or on)."""
+    kinds = set()
+    if scene.boz_show_volumes:
+        kinds = {kind for kind, _text, _help in VOLUME_KINDS if getattr(scene, f"boz_volume_{kind}")}
+    if getattr(scene, "boz_link_zones", True):
+        kinds.add("zone")
+    return kinds
 
 
 def draw_volume_kinds(layout, scene) -> None:
@@ -111,6 +146,11 @@ def _update(self, context):
     for area in context.screen.areas if context.screen else []:
         if area.type == "VIEW_3D":
             area.tag_redraw()
+
+
+def _links_changed(self, context):
+    apply_visibility(context)    # zone markers follow Links' Zones
+    _redraw(self, context)
 
 
 def _redraw(self, context):
@@ -171,6 +211,8 @@ def _draw_link_lines():
     for chosen, found in ((lines, prefab_links.lines(scene)),
                           (defaults, prefab_links.default_lines(scene))):
         for kind, source, target in found:
+            if not shown_link_kind(scene, kind):
+                continue
             if selected is None or source in selected or target in selected:
                 chosen.setdefault(kind, []).extend(
                     [source.matrix_world.translation[:], target.matrix_world.translation[:]])
@@ -180,8 +222,8 @@ def _draw_link_lines():
         links = links_of(source) if "boz_links" in source else []
         overridden = prefab_links.set_links(source) if prefab_links.SET_KEY in source else {}
         for link in links:
-            if link["kind"] in overridden:
-                continue    # the user set this link: drawn above
+            if link["kind"] in overridden or not shown_link_kind(scene, link["kind"]):
+                continue    # the user set this link (drawn above), or its kind is filtered out
             for target_id in link["targets"]:
                 target = index.get(_hex(target_id))
                 if target is None:
@@ -462,6 +504,7 @@ def draw_switches(layout, scene):
         draw_volume_kinds(box, scene)
     if scene.boz_show_links:
         box.prop(scene, "boz_links_selected_only")
+        draw_link_kinds(box, scene)
         if draw_error:
             box.label(text=f"Links could not be drawn: {draw_error}", icon="ERROR")
     if scene.boz_show_markers or scene.boz_show_badges:
@@ -482,7 +525,11 @@ _PROPERTIES = {
     **{f"boz_volume_{kind}": BoolProperty(name=text, default=kind != "shipped", update=_update,
                                            description=help or f"Show your {text.lower()} volumes")
        for kind, text, help in VOLUME_KINDS},
-    "boz_show_links": BoolProperty(default=False, update=_redraw,
+    **{f"boz_link_{group}": BoolProperty(name=text, default=True, update=_links_changed,
+                                          description=f"Draw {text.lower()} links"
+                                          + (" (unticked also hides the zone markers)" if group == "zones" else ""))
+       for group, text, _members in LINK_GROUPS},
+    "boz_show_links": BoolProperty(default=False, update=_links_changed,
                                    description="Lines between linked objects (power, traps, doors, "
                                    "window spawns); faint lines are defaults you have not set"),
     "boz_links_selected_only": BoolProperty(

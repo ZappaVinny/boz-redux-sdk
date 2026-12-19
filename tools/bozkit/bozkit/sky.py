@@ -157,6 +157,110 @@ def panorama_faces(image, side: int) -> dict:
     return out
 
 
+def _face_directions(side: int):
+    """{face: unit view directions (side x side x 3, game axes)} of a cube's faces."""
+    import numpy
+    grid = (numpy.arange(side) + 0.5) / side * 2 - 1
+    u, v = numpy.meshgrid(grid, -grid)            # u right, v up
+    out = {}
+    for face, (forward, right, up) in _FACE_AXES.items():
+        f, r, t = (numpy.array(axis, dtype=numpy.float64) for axis in (forward, right, up))
+        direction = f[None, None, :] + u[..., None] * r + v[..., None] * t
+        out[face] = direction / numpy.linalg.norm(direction, axis=-1, keepdims=True)
+    return out
+
+
+def dome_faces(vertices, triangles, uvs, image, side: int) -> dict:
+    """The six faces of a sky dome mesh seen from its centre (the old engine drew it round the
+    eye): each pixel's ray picks the dome triangle it meets and reads *image* at that point's UV
+    (u wraps, v from the top). *vertices*: game axes, round the eye. Below the dome's rim the
+    rim's colour carries on down, as the old engine's horizon did."""
+    import numpy
+    from PIL import Image
+    picture = numpy.asarray(image.convert('RGB'), dtype=numpy.float64)
+    height, width = picture.shape[:2]
+    points = numpy.asarray(vertices, dtype=numpy.float64)
+    corners = numpy.asarray(triangles, dtype=numpy.int64)
+    texcoords = numpy.asarray(uvs, dtype=numpy.float64)
+    lengths = numpy.linalg.norm(points, axis=1)
+    rim = numpy.arcsin(numpy.clip(points[:, 1] / numpy.maximum(lengths, 1e-9), -1, 1)).min()
+    lift = math.tan(min(rim + math.radians(1.0), math.radians(89.0)))
+    EDGE = 1e-3                                   # rays along a shared edge hit one side
+
+    def trace(rays):
+        """(hit, u, v) of each ray against the dome (Moller-Trumbore, nearest hit)."""
+        count = len(rays)
+        best = numpy.full(count, numpy.inf)
+        out_u, out_v = numpy.zeros(count), numpy.zeros(count)
+        for a, b, c in corners:
+            p0, e1, e2 = points[a], points[b] - points[a], points[c] - points[a]
+            h = numpy.cross(rays, e2)
+            det = h @ e1
+            ok = numpy.abs(det) > 1e-9
+            inv = numpy.where(ok, 1.0 / numpy.where(ok, det, 1.0), 0.0)
+            s = -p0                               # the rays start at the eye (origin)
+            bu = (h @ s) * inv
+            q = numpy.cross(s, e1)
+            bv = (rays @ q) * inv
+            t = (e2 @ q) * inv
+            hit = ok & (bu >= -EDGE) & (bv >= -EDGE) & (bu + bv <= 1 + EDGE) & (t > 0) & (t < best)
+            if not hit.any():
+                continue
+            best[hit] = t[hit]
+            w0 = 1 - bu[hit] - bv[hit]
+            uv = (w0[:, None] * texcoords[a] + bu[hit][:, None] * texcoords[b]
+                  + bv[hit][:, None] * texcoords[c])
+            # A triangle across the strip's seam: bring its u values together first.
+            us = texcoords[[a, b, c], 0]
+            if us.max() - us.min() > 0.5:
+                wrapped = numpy.where(us < 0.5, us + 1.0, us)
+                uv[:, 0] = (w0 * wrapped[0] + bu[hit] * wrapped[1] + bv[hit] * wrapped[2])
+            out_u[hit], out_v[hit] = uv[:, 0], uv[:, 1]
+        return numpy.isfinite(best), out_u, out_v
+
+    def sample(u, v):
+        """Bilinear colours of the picture at u (wrapping) and v (clamped)."""
+        x = (u % 1.0) * width - 0.5
+        y = numpy.clip(v * height - 0.5, 0, height - 1)
+        x0, y0 = numpy.floor(x).astype(int), numpy.floor(y).astype(int)
+        fx, fy = (x - x0)[:, None], (y - y0)[:, None]
+        x1, y1 = (x0 + 1) % width, numpy.minimum(y0 + 1, height - 1)
+        x0 %= width
+        top = picture[y0, x0] * (1 - fx) + picture[y0, x1] * fx
+        bottom = picture[y1, x0] * (1 - fx) + picture[y1, x1] * fx
+        return top * (1 - fy) + bottom * fy
+
+    # Under the rim: the colour just above the rim, the same way round (a ring of samples,
+    # smoothed so the dome's edges do not show as lines).
+    ring_count = 2048
+    angles = (numpy.arange(ring_count) + 0.5) / ring_count * 2 * math.pi
+    ring_rays = numpy.stack([numpy.sin(angles), numpy.full(ring_count, lift), numpy.cos(angles)], axis=1)
+    ring_hit, ring_u, ring_v = trace(ring_rays)
+    ring = sample(ring_u, ring_v)
+    ring[~ring_hit] = picture[-1].mean(axis=0)
+    window = 48                                   # about 8 degrees each way: the old picture's
+    padded = numpy.concatenate([ring[-window:], ring, ring[:window]])   # blocks do not show
+    ring = numpy.median(numpy.stack([padded[i:i + ring_count] for i in range(2 * window + 1)]), axis=0)
+    padded = numpy.concatenate([ring[-window:], ring, ring[:window]])
+    ring = numpy.stack([padded[i:i + ring_count] for i in range(2 * window + 1)]).mean(axis=0)
+    out = {}
+    for face, directions in _face_directions(side).items():
+        rays = directions.reshape(-1, 3)
+        flat = numpy.hypot(rays[:, 0], rays[:, 2])
+        above = rays[:, 1] >= flat * lift
+        colours = numpy.empty((len(rays), 3))
+        hit, u, v = trace(rays[above])
+        part = sample(u, v)
+        part[~hit] = picture[-1].mean(axis=0)
+        colours[above] = part
+        low = rays[~above]
+        index = (numpy.arctan2(low[:, 0], low[:, 2]) % (2 * math.pi)) / (2 * math.pi) * ring_count
+        colours[~above] = ring[numpy.clip(index.astype(int), 0, ring_count - 1)]
+        out[face] = Image.fromarray(numpy.clip(colours, 0, 255).astype(numpy.uint8)
+                                    .reshape(side, side, 3), 'RGB')
+    return out
+
+
 def sample_faces(faces: dict, directions):
     """Colours (N x 3 uint8) of the sky in game *directions* (N x 3), from its six faces."""
     import numpy
@@ -497,5 +601,61 @@ def cubes_for(source, read, names) -> dict:
         if entry is None:
             raise SkyError(f'sky {name}: not one of the map\'s skies')
         out[name] = template if entry.get('game') == 'kino' else \
-            encode_cube(sky_faces(source, entry), template)
+            cached_cube(sky_faces(source, entry), template)
     return out
+
+
+CUBE_CACHE_VERSION = 2   # raise when encode_cube or the ETC1 encoder changes
+
+
+def cached_cube(faces: dict, template: bytes) -> bytes:
+    """encode_cube, kept in the user's cache (~/.cache/bozkit/skies) by the faces' pixels: the
+    careful ETC1 encoding takes seconds a face, and a sky rarely changes between builds."""
+    import hashlib
+    import os
+    from pathlib import Path
+    digest = hashlib.sha256(f'{CUBE_CACHE_VERSION}'.encode())
+    digest.update(hashlib.sha256(template).digest())
+    for face in FACES:
+        image = faces[face].convert('RGB')
+        digest.update(f'{face}{image.size}'.encode())
+        digest.update(image.tobytes())
+    folder = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'bozkit' / 'skies'
+    path = folder / f'{digest.hexdigest()}.bin'
+    try:
+        body = path.read_bytes()
+        try:
+            os.utime(path)   # in use: newest, so pruning keeps it
+        except OSError:
+            pass
+        return body
+    except OSError:
+        pass
+    body = encode_cube(faces, template)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix('.tmp')
+        temp.write_bytes(body)
+        temp.replace(path)
+        _prune_cache(folder)
+    except OSError:
+        pass   # no cache: the next build encodes again
+    return body
+
+
+CUBE_CACHE_KEEP = 32   # cached skies kept (the newest); each edit of a sky adds one
+
+
+def _prune_cache(folder) -> None:
+    """Deletes all but the CUBE_CACHE_KEEP newest cached skies."""
+    entries = []
+    for path in folder.glob('*.bin'):
+        try:
+            entries.append((path.stat().st_mtime, path))
+        except OSError:
+            pass
+    for _when, path in sorted(entries, reverse=True)[CUBE_CACHE_KEEP:]:
+        try:
+            path.unlink()
+        except OSError:
+            pass

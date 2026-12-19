@@ -136,5 +136,34 @@ class Apply(unittest.TestCase):
             group.parse(group.encode(target))
 
 
+class EmitterTests(unittest.TestCase):
+    """Effect emitters become their effect's own entity before the world compiles."""
+
+    def test_place_emitters(self):
+        from bozkit import toolkit, world
+        fire = iw_hash('barrel_fire_spec')
+        level = 'callofthedead'
+        groups = {f'levels/{level}/effects.group.bin':
+                  group.encode(make_group([rtype('CIsEntitySpec', [(fire, effect_spec())])]))}
+        read = Pack(groups).read
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp)
+            effects.save(source, [effects.Used('barrel_fire', 'effect', level, fire)])
+            emitter = world.Prefab('Fire_1', source='0x00000001', group='ingame/ingame.group.bin',
+                                   piece=effects.EMITTER_PIECE,
+                                   settings={toolkit.EFFECT_FIELD: 'barrel_fire'})
+            layout = world.World(prefabs=[world.Prefab('Barrel', parts=[emitter])])
+            effects.place_emitters(layout, source, read)
+            self.assertEqual((emitter.source, emitter.group),
+                             (f'0x{fire:08x}', f'levels/{level}/effects.group.bin'))
+            emitter.settings = {}
+            with self.assertRaises(effects.EffectError):     # no effect chosen
+                effects.place_emitters(layout, source, read)
+            emitter.settings = {toolkit.EFFECT_FIELD: 'nothing_like_it'}
+            with self.assertRaises(effects.EffectError):     # no such effect
+                effects.place_emitters(layout, source, read)
+        self.assertEqual(toolkit.fields_for(toolkit.piece('effect_emitter').settings[0], 'x'), {})
+
+
 if __name__ == '__main__':
     unittest.main()

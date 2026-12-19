@@ -75,18 +75,25 @@ def map_volume_checks(anchor, door):
     check((hall.kind_of, hall.zone, hall.starting) == ("zone", "Hall_Zone", False)
           and next(v for v in back.volumes if v.name == "Start").starting,
           "zone volumes are written with their zone and starting flag")
-    scene.boz_volume_zone = False
+    # Zone markers show unless Links' Zones is unticked, not with Volumes.
+    scene.boz_show_links = True
+    scene.boz_link_zones = True
+    check(not box.hide_get() and not start.hide_get(), "Links with Zones shows the zone markers")
+    scene.boz_link_zones = False
     check(box.hide_get() and start.hide_get() and not sector.hide_get(),
-          "the Volumes filter hides zone boxes only")
-    scene.boz_volume_zone = True
-    check(not box.hide_get(), "and shows them again")
+          "Links without Zones hides the zone markers only")
+    scene.boz_link_zones = True
+    scene.boz_show_links = False
+    check(not box.hide_get(), "Links off keeps the zone markers")
+    check(not hasattr(scene, "boz_volume_zone"), "zones are no longer a Volumes kind")
     scene.boz_volume_sector = False
-    check(sector.hide_get() and not box.hide_get(), "two kinds switch independently")
+    check(sector.hide_get(), "the Volumes filter hides a kind")
     scene.boz_volume_sector = True
     scene.boz_show_volumes = False
-    check(box.hide_get() and sector.hide_get(), "Volumes off hides every volume")
+    check(sector.hide_get(), "Volumes off hides every volume")
     scene.boz_show_volumes = True
-    check(not box.hide_get() and not sector.hide_get(), "and Volumes on brings them back")
+    check(not sector.hide_get(), "and Volumes on brings them back")
+    scene.boz_show_links = True
     # A Lure point: its settings are panel fields, written as the volume's settings.
     bait = convert.volume_object(world.Volume("Bait", "lure", size=(60.0, 60.0, 60.0),
                                               properties={"arrive": "attack", "zombies": 2}), scene)
@@ -660,6 +667,18 @@ def weapon_checks(label):
         upgrade = next(r for r in scene.boz_weapon_fields if r.key == "Upgrade")
         check(upgrade.value_enum == wt.NONE and wt._row_value(upgrade) == "",
               f"{label}: a weapon without an upgrade shows None")
+        # Import all: every gun of every map, once each, this map's own kept.
+        bpy.ops.boz.weapon_import_all("EXEC_DEFAULT")
+        index = wp.load_index(project / "source")
+        guns = {w.name for level in wt.maps.WITH_WEAPONS for w in wt.level_weapons(level) if wp.is_gun(w)}
+        check(guns <= set(index) and len(index) == len(set(index)),
+              f"{label}: Import all lists every game weapon once ({len(index)} listed)")
+        made = {d.name: d for d in wp.load_defs(project / "source")}
+        mine = {w.name for w in wt.level_weapons(wt.base_level(bpy.context))}
+        check(not any(made[n].level for n in mine if n in made),
+              f"{label}: Import all keeps this map's own weapons")
+        check(bpy.ops.boz.weapon_import_all("EXEC_DEFAULT") == {"CANCELLED"},
+              f"{label}: Import all again adds nothing")
     scene.boz_weapon_index = [i.name for i in scene.boz_weapons].index("colt_auto")
     bpy.ops.boz.weapon_script_new()
     check((project / "scripts" / "weapons" / "colt_auto.lua").is_file()
@@ -805,18 +824,21 @@ def weapon_checks(label):
             panel.draw(fake, FakeContext(None))
         except Exception as exc:   # noqa: BLE001
             check(False, f"{label}: {panel.__name__} fails: {exc!r}")
-    box = next((o for o in scene.objects if o.get("boz_piece") == "mystery_box"
-                or (o.boz.role == "prefab" and o.get(convert.FIELD_PREFIX + "CMysteryBox.m_Cost") is not None)), None)
-    if box is not None:
+    boxes = [o for o in scene.objects if o.get("boz_piece") == "mystery_box"
+             or (o.boz.role == "prefab" and o.get(convert.FIELD_PREFIX + "CMysteryBox.m_Cost") is not None)]
+    if boxes:
+        boxes[0][wt.POOL_KEY] = "colt_auto"   # an older project's own box pool
+        check(wt.map_pool(bpy.context)[0] == ["colt_auto"], f"{label}: an older box's own pool is the map's")
         items = bpy.context.window_manager.boz_pool_items
         items.clear()
         for name in ("colt45", "colt_auto"):
             item = items.add()
             item.name, item.enabled = name, True
-        with bpy.context.temp_override(object=box):
-            bpy.ops.boz.box_pool("EXEC_DEFAULT")
-        check(box.get(convert.FIELD_PREFIX + "CMysteryBox.m_Weapons") == "colt45,colt_auto",
-              f"{label}: the box pool is set")
+        bpy.ops.boz.box_pool("EXEC_DEFAULT")
+        check(wp.load_box_pool(project / "source") == ["colt45", "colt_auto"]
+              and wt.map_pool(bpy.context) == (["colt45", "colt_auto"], False)
+              and not any(wt.POOL_KEY in o for o in boxes),
+              f"{label}: one box pool for the map, the boxes' own pools gone")
 
 
 def weapon_build_checks(label, data):
@@ -1210,6 +1232,15 @@ def game_checks(label):
     check(not any(n == link.GAME_TAB for _m, n in link.problems_of(scene)), f"{label}: and goes when fixed")
     scene.boz_game_power_on = True
     check(gm.load(source)["level"]["power_on"], f"{label}: power on at the start")
+    check(scene.boz_game_crawlers == bool(scene.boz.inherit),
+          f"{label}: crawlers default on only for an edited shipped map")
+    scene.boz_game_crawlers = not scene.boz.inherit
+    check(gm.load(source)["level"].get("crawlers") == (not scene.boz.inherit),
+          f"{label}: crawlers away from the default are stored")
+    scene.boz_game_crawlers = bool(scene.boz.inherit)
+    check("crawlers" not in gm.load(source)["level"], f"{label}: crawlers back at the default go")
+    spawn = next((o for o in scene.objects if o.get("boz_piece") == gm.CRAWLER_PIECE), None)
+    check(tab.has_crawler_spawn(scene) == (spawn is not None), f"{label}: From above spawns are found")
     bpy.ops.boz.game_hook("EXEC_DEFAULT", event="round_started")
     check((project / "scripts" / "hooks" / "round_started.lua").is_file(), f"{label}: a hook stub is made")
     for panel in (tab.BOZ_PT_game_level, tab.BOZ_PT_game_rounds, tab.BOZ_PT_game_specials,
@@ -1582,7 +1613,7 @@ if LIBRARY:
     if fourth is not None:
         bpy.data.objects.remove(fourth)
     for key in ("juggernog", "pack_a_punch", "mystery_box", "player_spawn", "wall_buy", "trap",
-                "trap_switch", "trap_electro"):
+                "trap_switch", "trap_electro", "effect_emitter"):
         stand_in = bpy.data.objects.new(f"piece {key}", None)
         stand_in["boz_asset_kind"] = "piece"
         stand_in["boz_piece"] = key
@@ -1604,8 +1635,49 @@ if LIBRARY:
     stand_in["boz_asset_kind"] = "wormhole"
     stand_in.location = (-2000.0, 900.0, -1500.0)
     scene.collection.objects.link(stand_in)
+    stand_in = bpy.data.objects.new("Zombie jump", None)
+    stand_in["boz_asset_kind"] = "zombie_jump"
+    stand_in.location = (-2000.0, 300.0, 300.0)
+    scene.collection.objects.link(stand_in)
+    stand_in = bpy.data.objects.new("Dropdown", None)
+    stand_in["boz_asset_kind"] = "dropdown"
+    stand_in.location = (-2600.0, 300.0, 300.0)
+    scene.collection.objects.link(stand_in)
     palette.realize()
     check(not any("boz_asset_kind" in o for o in scene.objects), "stand-ins are gone")
+    jump = next((o for o in scene.objects if o.get("boz_piece") == "zombie_jump"), None)
+    ends = sorted(c.boz.part_name for c in (jump.children if jump else []))
+    check(jump is not None and jump.boz.role == "prefab" and ends == ["From", "To"],
+          f"a Zombie jump drops as a prefab of yours with From and To ({ends})")
+    bpy.context.view_layer.update()
+    jumps = [line for line in suite.prefab_links.lines(scene) if line[0] == "jump"]
+    check(len(jumps) == 1 and jumps[0][1].boz.part_name == "From"
+          and jumps[0][1].matrix_world.translation.z > jumps[0][2].matrix_world.translation.z,
+          "its line runs From down to To")
+    check(suite.scene_view.shown_link_kind(scene, "jump"), "Zombie jumps show in the Links filter")
+    lowered = suite.link.scene_to_world(scene, [])
+    found = list(suite._bozkit.world.lower(lowered).jumps)
+    check(len(found) == 1 and found[0][1] is not None and found[0][2] is not None
+          and found[0][1][1] > found[0][2][1],
+          f"the build gets its From above its To ({found})")
+    drop = next((o for o in scene.objects if o.get("boz_piece") == "dropdown"), None)
+    boxes = {c.boz.part_name: c for c in (drop.children if drop else [])}
+    check(drop is not None and drop.boz.role == "prefab" and sorted(boxes) == ["Landing", "Ledge"]
+          and boxes["Landing"].boz.volume == "trigger" and boxes["Ledge"].boz.volume == "marker"
+          and drop.get(convert.PROPERTY_PREFIX + "zombies") is True
+          and suite.objects.script_class(drop, scene.boz.base) == "Dropdown",
+          f"a Dropdown drops as a prefab of yours with a Ledge, a Landing trigger and its setting "
+          f"({sorted(boxes)})")
+    drops = [line for line in suite.prefab_links.lines(scene) if line[0] == "drop"]
+    check(len(drops) == 1 and drops[0][1].matrix_world.translation.z > drops[0][2].matrix_world.translation.z,
+          "its line runs from the Ledge down to the Landing")
+    check(suite.scene_view.shown_link_kind(scene, "drop"), "Dropdowns show in the Links filter")
+    found = list(suite._bozkit.world.lower(lowered).drops)
+    check(len(found) == 1 and found[0].ledge and found[0].landing and found[0].zombies
+          and min(c[1] for c in found[0].ledge) > max(c[1] for c in found[0].landing),
+          "the build gets its Ledge above its Landing")
+    kinds = suite._bozkit.links.kinds_for(suite._bozkit.links.kinds_of(piece="dropdown", role="prefab"))
+    check("zones" in [kind.name for kind in kinds], "a Dropdown has an Opens zones link")
     wormhole = scene.objects.get("Wormhole")
     spots = sorted(c.boz.part_name for c in (wormhole.children if wormhole else [])
                    if c.boz.role == "volume")
@@ -1642,12 +1714,34 @@ if LIBRARY:
           f"game prefabs are placed ({sorted(pieces)})")
     check(pieces["wall_buy"].type == "MESH" and pieces["wall_buy"].get("boz_f:boz.weapon"),
           "a wall buy shows its weapon")
+    spawn = pieces["player_spawn"]
+    first = next((o for o in scene.objects if o is not spawn and o.boz.source == "spawn_player_1"), None)
+    before = spawn.boz.source
+    select_only(spawn)
+    bpy.ops.boz.player_spawn(player=1)
+    check(spawn.boz.source == "spawn_player_1" and suite.objects.player_of(spawn) == 1
+          and (first is None or first.boz.source == before),
+          f"a player spawn picks its player, swapping with the other marker ({before})")
+    bpy.ops.boz.player_spawn(player=int(before.rpartition("_")[2]))
     select_only(pieces["wall_buy"])
     # A wall buy sells the project's weapons: list the Commando first (Weapons tab, Import).
     bpy.ops.boz.weapon_import("EXEC_DEFAULT", choice=f"{suite.weapons_tab.base_level(bpy.context)}:commando")
     bpy.ops.boz.choose_weapon(weapon="commando")
     drawn = [c for c in pieces["wall_buy"].children if c.get("boz_chalk")]
     check(drawn and drawn[0].data.name.startswith("BOZ game chalk"), "a drawn chalk for Commando")
+    # An effect emitter plays one of the project's effects (Effects tab), chosen in its settings.
+    emitter = pieces.get("effect_emitter")
+    check(emitter is not None and emitter.boz.source, "an effect emitter is placed")
+    if emitter is not None:
+        suite._bozkit.effects.save(link.source_dir(), suite._bozkit.effects.load(link.source_dir()) + [
+            suite._bozkit.effects.Used("barrel_fire", "effect", "callofthedead", 0x6b2a7b9d)])
+        select_only(emitter)
+        bpy.ops.boz.choose_effect(effect="barrel_fire")
+        placed = next((p for p in link.scene_to_world(scene, []).prefabs
+                       if p.piece == "effect_emitter"), None)
+        check(placed is not None and placed.settings.get("boz.effect") == "barrel_fire"
+              and "boz.effect" not in placed.fields,
+              f"it keeps its effect as a setting ({placed and placed.settings})")
     pieces["juggernog"]["boz_f:CPerk.m_perkSinglePCost"] = 1234
     pieces["juggernog"]["boz_f:CPerk.powerSwitch"] = False
     game_model = next(o for o in dropped if o.boz.role == "model" and o.boz.source != PICKUP)
@@ -1710,6 +1804,8 @@ if LIBRARY:
     barricade = next(c for c in window.children if c.boz.part_name == "Barricade")
     check(not suite.prefab_links.set_links(barricade), "the window is not linked for you")
     check(spawn.get("boz_piece") == "zombie_window", "its spawn is a window spawn")
+    spawn_kinds = [k.name for k in suite.prefab_links.kinds(spawn, scene.boz.base)]
+    check("zone" in spawn_kinds, f"a zombie spawn picks its zone by a Zone link ({spawn_kinds})")
     check(not barricade.get("boz_f:boz.stops_bullets", False), "barricades let bullets through by default")
     # A zombie spawn's Type picks the shipped spawn of that kind.
     select_only(spawn)

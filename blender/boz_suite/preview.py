@@ -252,7 +252,9 @@ def draw_switches(layout, context, compact=False) -> None:
     volumes.prop(scene, "boz_show_volumes", text="" if compact else "Volumes", icon="CUBE",
                  toggle=True)
     volumes.popover(BOZ_PT_volume_filter.bl_idname, text="")
-    row.prop(scene, "boz_show_links", text="" if compact else "Links", icon="LINKED", toggle=True)
+    links_row = row.row(align=True)
+    links_row.prop(scene, "boz_show_links", text="" if compact else "Links", icon="LINKED", toggle=True)
+    links_row.popover(BOZ_PT_link_filter.bl_idname, text="")
     if scene.boz_show_links:
         row.prop(scene, "boz_links_selected_only", text="" if compact else "Selected",
                  icon="RESTRICT_SELECT_OFF", toggle=True)
@@ -281,6 +283,21 @@ class BOZ_PT_volume_filter(Panel):
         scene = link.map_scene()
         layout.label(text="Show these volumes")
         scene_view.draw_volume_kinds(layout, scene)
+
+
+class BOZ_PT_link_filter(Panel):
+    """The Links button's arrow: which kinds of link it draws (Zones also shows zone markers)."""
+    bl_idname = "BOZ_PT_link_filter"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "HEADER"
+    bl_label = "Links"
+    bl_ui_units_x = 8
+
+    def draw(self, context):
+        layout = self.layout
+        scene = link.map_scene()
+        layout.label(text="Draw these links")
+        scene_view.draw_link_kinds(layout, scene)
 
 
 def draw_header(self, context):
@@ -369,7 +386,8 @@ def draw_collision_boxes():
     gpu.state.blend_set("NONE")
 
 
-CLASSES = (BOZ_OT_preview, BOZ_OT_preview_refresh, BOZ_PT_volume_filter, BOZ_PT_show)
+CLASSES = (BOZ_OT_preview, BOZ_OT_preview_refresh, BOZ_PT_volume_filter, BOZ_PT_link_filter,
+           BOZ_PT_show)
 
 
 def register():

@@ -860,6 +860,33 @@ class BOZ_OT_choose_weapon(Operator):
         return {"FINISHED"}
 
 
+def _effects(self, context):
+    from . import effects_tab
+    items = [(u.name, u.name, f"{u.level or 'every map'}") for u in effects_tab.used()
+             if u.kind == "effect"]
+    return items or [("", "No effects in the project (Effects tab: add one first)", "")]
+
+
+class BOZ_OT_choose_effect(Operator):
+    bl_idname = "boz.choose_effect"
+    bl_label = "Choose effect"
+    bl_description = "The effect this emitter plays (the project's effects: Effects tab)"
+    bl_options = {"REGISTER", "UNDO"}
+    bl_property = "effect"
+
+    effect: EnumProperty(items=_effects)
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        if not self.effect:
+            return {"CANCELLED"}
+        context.object[convert.FIELD_PREFIX + toolkit.EFFECT_FIELD] = self.effect
+        return {"FINISHED"}
+
+
 class BOZ_OT_chalk(Operator):
     bl_idname = "boz.chalk"
     bl_label = "Chalk"
@@ -1097,7 +1124,7 @@ class BOZ_PT_project(Panel):
 
 CLASSES = [BOZ_ObjectSettings, BOZ_SceneSettings, BOZ_OT_build_and_run, BOZ_OT_build_settings,
            BOZ_OT_select_problem, BOZ_OT_check, BOZ_OT_make_editable, BOZ_OT_game_model,
-           BOZ_OT_texture_file, BOZ_OT_texture_game, BOZ_OT_choose_weapon, BOZ_OT_chalk,
+           BOZ_OT_texture_file, BOZ_OT_texture_game, BOZ_OT_choose_weapon, BOZ_OT_choose_effect, BOZ_OT_chalk,
            BOZ_OT_chalk_image, BOZ_OT_material_own, BOZ_PT_textures,
            BOZ_OT_show_game_models,
            BOZ_OT_clear_log, BOZ_OT_open_project_folder,

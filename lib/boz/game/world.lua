@@ -72,6 +72,7 @@ local function start_state()
         require("boz.game.effects").know(data.effects)
         require("boz.game.projectile").start()     -- your projectiles' scripts and pieces
         require("boz.engine.weapons").fire_projectiles(data.weapons)   -- "Fires its projectile"
+        require("boz.engine.weapons").always_switch(data.weapons)      -- "Can always switch"
         prefabs.start(data.objects or {}, data.names, data.weapons)
     end)
 end

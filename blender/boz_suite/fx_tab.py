@@ -30,7 +30,8 @@ from ._bozkit import effects, fx, fx_preview, gfx
 
 WORKSPACE = "Effects"
 _state: dict = {"loading": False, "sim": None, "sprites": None, "key": None, "items": {},
-                "handler": None, "last": None, "textures": {}, "shader": None, "cache": {}}
+                "handler": None, "last": None, "textures": {}, "shader": None, "cache": {},
+                "models": {}, "model_clock": 0.0}
 TOGGLES = [("fade_out", 0x08, "Fade out as they age"),
            ("trail", 0x04, "Trail: spawn along the path it moves (spawn every = distance)"),
            ("face_camera", 0x10, "Face the camera"),
@@ -892,6 +893,88 @@ def preview_effect() -> dict | None:
     return found[0] if found else None
 
 
+def preview_models() -> dict | None:
+    """A game effect made of models (fx_preview.model_preview), when the selected one is such an
+    effect (dog-spawn: lightning cards, no particles)."""
+    if current_effect(data()) is not None:
+        return None
+    game_entry = current_game("effect")
+    models = game.game_models()
+    if game_entry is None or models is None:
+        return None
+    cache = _state["models"]
+    if game_entry.hash not in cache:
+        from . import effects_tab
+        import tempfile
+        entry = next((e for e in effects_tab.catalog() if e.hash == game_entry.hash), None)
+        folder = Path(tempfile.gettempdir()) / "boz_fx_preview" / f"{game_entry.hash:08x}_models"
+        try:
+            cache[game_entry.hash] = fx_preview.model_preview(models, entry.group, game_entry.hash,
+                                                              folder) if entry else None
+        except (OSError, ValueError, KeyError):
+            cache[game_entry.hash] = None
+    return cache[game_entry.hash]
+
+
+def _draw_models(context, scene, shown: dict, origin, step_ms: float) -> None:
+    """Draws a model effect's cards for its lifetime, then a short pause, again and again."""
+    import math
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    from mathutils import Quaternion, Vector
+    lifetime = float(shown["lifetime"])
+    _state["model_clock"] += step_ms
+    if _state["model_clock"] > lifetime + 600:
+        _state["model_clock"] = 0.0 if scene.boz_fx_loop else lifetime + 600
+    if _state["model_clock"] > lifetime:
+        return
+    view = context.region_data.view_matrix
+    right, up = Vector(view[0][:3]), Vector(view[1][:3])
+    flat_right = Vector((right.x, right.y, 0.0))
+    flat_right = flat_right.normalized() if flat_right.length > 1e-6 else Vector((1, 0, 0))
+    vertical = Vector((0, 0, 1))
+    shader = _shader()
+    gpu.state.depth_test_set("LESS_EQUAL")
+    gpu.state.depth_mask_set(False)
+    gpu.state.blend_set("ADDITIVE")
+    for piece in shown["pieces"]:
+        x, y, z = piece["position"]
+        centre = origin + Vector((x, -z, y))
+        qx, qy, qz, qw = piece["rotation"]
+        turn = Quaternion((qw, qx, qy, qz))
+        for part in piece["parts"]:
+            texture = _texture(Path(part["texture"]))
+            if texture is None:
+                continue
+            positions = []
+            for cx, cy, cz in part["corners"]:
+                if piece["turn"] == fx_preview.FACES_VIEW:
+                    offset = right * cx + up * cy
+                elif piece["turn"] == fx_preview.TURNS_UPRIGHT:
+                    offset = flat_right * cx + vertical * cy
+                else:
+                    gx, gy, gz = turn @ Vector((cx, cy, cz))
+                    offset = Vector((gx, -gz, gy))
+                positions.append((centre + offset)[:])
+            du, dv = fx_preview.cel_offset(part["cels"], _state["model_clock"] / 1000) \
+                if part.get("cels") else (0.0, 0.0)
+            shifted = [(u + du, v + dv) for u, v in part["uvs"]]
+            uvs = []
+            for i in range(0, len(shifted) - 2, 3):     # back into the texture (the game repeats it)
+                corners = shifted[i:i + 3]
+                wu = math.floor(min(c[0] for c in corners))
+                wv = math.floor(min(c[1] for c in corners))
+                uvs += [(u - wu, 1.0 - (v - wv)) for u, v in corners]
+            batch = batch_for_shader(shader, "TRIS", {"pos": positions, "uv": uvs,
+                                                      "color": [(1.0, 1.0, 1.0, 1.0)] * len(positions)})
+            shader.bind()
+            shader.uniform_float("mvp", context.region_data.perspective_matrix)
+            shader.uniform_sampler("image", texture)
+            batch.draw(shader)
+    gpu.state.blend_set("NONE")
+    gpu.state.depth_mask_set(True)
+
+
 def _preview_root(effect: dict) -> Path:
     for entry in _state["cache"].values():
         if entry and entry[0] is effect:
@@ -977,6 +1060,19 @@ def _draw_preview():
         return
     scene = link.map_scene()
     effect = preview_effect()
+    if effect is None or not effect.get("emitters"):
+        shown = preview_models()
+        if shown is not None:
+            from mathutils import Vector
+            now = time.monotonic()
+            last, _state["last"] = _state["last"], now
+            step = min(0.1, now - last) * 1000 * scene.boz_fx_speed \
+                if scene.boz_fx_playing and last is not None else 0.0
+            origin = Vector(scene.cursor.location) if scene.boz_fx_in_map else Vector((0, 0, 0))
+            if not scene.boz_fx_in_map:
+                _draw_room()
+            _draw_models(context, scene, shown, origin, step)
+            return
     if effect is None:
         return
     import json
@@ -1104,7 +1200,7 @@ class BOZ_OT_fx_restart(Operator):
     bl_description = "Play the effect from the start"
 
     def execute(self, context):
-        _state["key"] = None
+        _state["key"], _state["model_clock"] = None, 0.0
         return {"FINISHED"}
 
 

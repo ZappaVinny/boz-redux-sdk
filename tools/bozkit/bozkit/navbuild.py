@@ -133,6 +133,24 @@ class _SurfaceIndex:
                 best = (gap, poly)
         return best[1] if best else None
 
+    def floor(self, point, height_tolerance: float) -> float | None:
+        """The height of the floor under *point* within *height_tolerance*, or None."""
+        x, y, z = point
+        best = None
+        for _poly, a, b, c in self.cells.get((math.floor(x / self.cell), math.floor(z / self.cell)), ()):
+            d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2])
+            if abs(d) < 1e-12:
+                continue
+            l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d
+            l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d
+            l3 = 1 - l1 - l2
+            if min(l1, l2, l3) < -1e-4:
+                continue
+            height = l1 * a[1] + l2 * b[1] + l3 * c[1]
+            if abs(height - y) <= height_tolerance and (best is None or abs(height - y) < abs(best - y)):
+                best = height
+        return best
+
 
 BUILD_OPTIONS = int(os.environ.get('BOZ_NAVMESH_OPTIONS', '0'))  # see tools/navmesh
 
@@ -229,11 +247,18 @@ def _align(value: int) -> int:
 
 def _door_tag(flags: int, tags) -> tuple[int, int]:
     """(flags, name hash) of a freshly built polygon: volumes and named areas come back as
-    1 | id << 8, or 0x8000 | id with version 5 requests. *tags*: the name hash of each id."""
+    1 | id << 8, or 0x8000 | id with version 5 requests. *tags*: the name hash of each id, or
+    (name hash, polygon flags) for a volume flagged otherwise than a door's (1 | DOOR_FLAG)."""
     number = flags & 0x7fff if flags & 0x8000 else flags >> 8
     if number and number <= len(tags):
-        return 1 | DOOR_FLAG, tags[number - 1]
+        tag = tags[number - 1]
+        return (tag[1], tag[0]) if isinstance(tag, tuple) else (1 | DOOR_FLAG, tag)
     return 1, 0
+
+
+def _volume_tag(door) -> int | tuple:
+    """A door volume's tag for _door_tag: (name hash, flags) when it carries its own flags."""
+    return (door[0], door[4]) if len(door) > 4 else door[0]
 
 
 def to_boz_tile(stock: bytes, tag, link_extras, link_flags=None) -> bytes:
@@ -396,7 +421,7 @@ def rebuild(body: bytes, vertices_m, triangles, *, dirty=None, helper: Path | No
             triangles.append((base, base + 1, base + 2) if up > 0 else (base, base + 2, base + 1))
     doors = list(doors)[:62]
     request = _request(settings, mesh, vertices_m, triangles, grid, links, blocking,
-                       [(polygon, low - 0.5, high) for _name, polygon, low, high in doors])
+                       [(door[1], door[2] - 0.5, door[3]) for door in doors])
     built = {(x, y): data for x, y, data in _run(request, helper)}
     tolerance = settings.agent_max_climb
     # The designers' stairs are a ramp under the steps (Kino's are up to 0.8 m below the step
@@ -407,7 +432,7 @@ def rebuild(body: bytes, vertices_m, triangles, *, dirty=None, helper: Path | No
 
     def tag(index, centre, flags=1):
         if flags >> 8 and flags >> 8 <= len(doors):   # an added door's volume (see build)
-            return _door_tag(flags, [door[0] for door in doors])
+            return _door_tag(flags, [_volume_tag(door) for door in doors])
         old = surfaces.find(centre, tolerance, sloped_tolerance)
         if old is None:
             return (1, 0) if _inside(centre, boxes, settings.agent_radius) else (0, 0)
@@ -481,7 +506,7 @@ class Builder:
         self.link_flags = {link[4]: link[5] for link in links if len(link) > 5}
         self.links = [((start[0], start[1] + lift, start[2]), (end[0], end[1] + lift, end[2]),
                        radius, both, user) for start, end, radius, both, user, *_flags in links]
-        self._volumes = [(polygon, low - 0.5, high) for _name, polygon, low, high in self.doors]
+        self._volumes = [(door[1], door[2] - 0.5, door[3]) for door in self.doors]
         self._geometry = _pack_geometry(vertices_m, _facing_up(vertices_m, triangles))
         self._blocking = _pack_blocking(blocking, len(triangles)) if blocking else None
 
@@ -577,7 +602,7 @@ class Builder:
         """The tiles with walkable floor among *tiles*, in the game's layout."""
         from .hashing import iw_hash
 
-        tags = [door[0] for door in self.doors] + [iw_hash(name) for name in self._areas(paint)]
+        tags = [_volume_tag(door) for door in self.doors] + [iw_hash(name) for name in self._areas(paint)]
         built = _run(self.request(sorted(tiles, key=lambda t: (t[1], t[0])), paint), self.helper)
         out = {}
         for x, y, stock in built:
@@ -700,7 +725,7 @@ def build(body: bytes, vertices_m, triangles, *, helper: Path | None = None,
     """A new navmesh for new geometry, on *body*'s settings and tile grid (a shipped navmesh as
     template). Every tile the geometry touches is built; all floor is plain walkable (flags 1, no
     name). Input as for :func:`rebuild`; *blocking* flags obstacle triangles that are never
-    walkable on top. *doors*: (name hash, XZ polygon, min y, max y): floor under each is cut out
+    walkable on top. *doors*: (name hash, XZ polygon, min y, max y[, polygon flags]): floor under each is cut out
     as its own polygons, tagged as the game tags doors (flags | 2, the door's name), so it opens
     only when the door is bought. *links*: off-mesh links (start, end in metres, radius,
     bidirectional, user[, polygon flags]), as shipped levels have for window crossings (user:
@@ -708,6 +733,61 @@ def build(body: bytes, vertices_m, triangles, *, helper: Path | None = None,
     1, a plain walk). *paint*: a navpaint.Paint over what Recast finds."""
     return Builder(body, vertices_m, triangles, helper=helper, blocking=blocking, doors=doors,
                    links=links).body(paint)
+
+
+def open_border_edges(body: bytes, tags) -> bytes:
+    """*body* with the tile-border edges of polygons tagged one of *tags* opened where nothing is
+    across the border: Detour marks every edge on a tile's border as a link to the next tile
+    (0x8000 | side) even when no floor is there, and the game's ledge drop only takes edges whose
+    neighbour is 0 (the floor's real edge). A ledge on a tile border would never drop."""
+    tags = set(tags)
+    mesh = navigation.decode(body)
+    decoded = [navigation.decode_tile(tile.data) for tile in mesh.tiles]
+    by_xy = {(tile.x, tile.y): tile for tile in decoded}
+
+    def border_edges(tile, side):
+        for poly in tile.polys:
+            if poly.kind != 0:
+                continue
+            for k, nei in enumerate(poly.neighbours[:len(poly.vertices)]):
+                if nei & navreach.BORDER and nei & 0xf == side:
+                    yield (tile.vertices[poly.vertices[k]],
+                           tile.vertices[poly.vertices[(k + 1) % len(poly.vertices)]])
+
+    changed = set()
+    for index, tile in enumerate(decoded):
+        for poly in tile.polys:
+            if poly.kind != 0 or poly.extra not in tags:
+                continue
+            for k, nei in enumerate(poly.neighbours[:len(poly.vertices)]):
+                if not nei & navreach.BORDER:
+                    continue
+                side = nei & 0xf
+                dx, dy = navreach.SIDES.get(side, (0, 0))
+                other = by_xy.get((tile.x + dx, tile.y + dy))
+                a = tile.vertices[poly.vertices[k]]
+                b = tile.vertices[poly.vertices[(k + 1) % len(poly.vertices)]]
+                axis = 2 if side in (0, 4) else 0
+                a0, a1 = sorted((a, b), key=lambda point: point[axis])
+                across = False
+                for c, d in (border_edges(other, (side + 4) % 8) if other else ()):
+                    b0, b1 = sorted((c, d), key=lambda point: point[axis])
+                    lo, hi = max(a0[axis], b0[axis]), min(a1[axis], b1[axis])
+                    if hi - lo > 0.01 and navreach.Islands._gap(a0, a1, b0, b1, axis, lo, hi) \
+                            <= other.walkable_climb * 2:
+                        across = True
+                        break
+                if not across:
+                    poly.neighbours[k] = 0
+                    changed.add(index)
+    if not changed:
+        return body
+    for index in changed:
+        data = mesh.tiles[index].data
+        nodes, quant = navigation.decode_bv_nodes(data)
+        mesh.tiles[index] = navigation.NavTile(mesh.tiles[index].reference, navigation.encode_tile(
+            decoded[index], struct.unpack_from('<I', data, 20)[0], nodes, quant))
+    return navigation.encode(mesh)
 
 
 def coverage(a_tiles, b_tiles, tolerance: float = 0.3) -> float:

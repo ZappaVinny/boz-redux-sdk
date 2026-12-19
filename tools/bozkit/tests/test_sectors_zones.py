@@ -113,6 +113,19 @@ class ZoneTests(unittest.TestCase):
                                                               3: (5000.0, 0.0, 0.0)})
         self.assertEqual(members, {'A': [1, 3], 'B': [2]})   # outside every box: the starting zone
 
+    def test_a_spawns_zone_link_beats_where_it_stands(self):
+        zones = world_compile.map_zones([
+            world.MapBox('zone', 'A', (-600.0, 150.0, 0.0), (0, 0, 0, 1), (1200.0, 300.0, 1200.0),
+                         zone='A', starting=True),
+            world.MapBox('zone', 'B', (600.0, 150.0, 0.0), (0, 0, 0, 1), (100.0, 100.0, 100.0),
+                         zone='B')])
+        # 1 stands in A but links B; 2 stands in no box and links B; 3 links nothing: positional.
+        members = world_compile.zone_spawns(zones, [1, 2, 3], {1: (-300.0, 0.0, 0.0),
+                                                              2: (5000.0, 0.0, 0.0),
+                                                              3: (-300.0, 0.0, 0.0)},
+                                            {1: 'B', 2: 'B'})
+        self.assertEqual(members, {'A': [3], 'B': [1, 2]})
+
     def test_door_opens_a_zone_by_any_of_its_boxes(self):
         door = resources.EntitySpec([resources.Component(
             iw_hash('CIsComponentSpec'), 0, iw_hash('CDoor'), [reflect.Blob(iw_hash('CDoor'), [])])])
@@ -238,9 +251,10 @@ class TeleporterTests(unittest.TestCase):
             links={'destination': 'Goal', 'stop_over': 'Hole.Spot_1'}, properties={'wait': 5.0})
         entry = next(e for e in world.describe(world.World(prefabs=[pad])) if e['name'] == 'Pad')
         self.assertEqual(entry['class'], 'Teleporter')
-        self.assertEqual(entry['settings'], {'wait': {'value': 5.0}, 'cooldown': {'value': 30.0}})
+        self.assertEqual(entry['settings'], {'wait': {'value': 5.0}, 'cooldown': {'value': 30.0},
+                                             'depart_sound': {'value': ''}, 'arrive_sound': {'value': ''}})
         kinds = {kind.name for kind in links.kinds_for(links.kinds_of(role='prefab', piece='teleporter'))}
         self.assertTrue({'destination', 'stop_over'} <= kinds)
         self.assertNotIn('destination', {k.name for k in links.kinds_for(links.kinds_of(role='prefab'))})
-        self.assertEqual([p.name for p in scripts.PIECE_SETTINGS['teleporter']], ['wait', 'cooldown'])
+        self.assertEqual([p.name for p in scripts.PIECE_SETTINGS['teleporter']], ['wait', 'cooldown', 'depart_sound', 'arrive_sound'])
         self.assertTrue(any(name == 'Teleporter' for name, *_ in scripts.OBJECT_CLASSES))

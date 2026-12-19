@@ -80,3 +80,12 @@ class ScriptTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_parent_class():
+    # A door of yours: the editor gives a script extending boz.Debris a door's links (Opens zones).
+    assert scripts.parent_class('local Gate = boz.Debris:extend("Gate")\nreturn Gate\n') == 'Debris'
+    assert scripts.parent_class('local P = boz.Prefab : extend ( "P" )') == 'Prefab'
+    assert scripts.parent_class('return {}') == ''
+    from bozkit import links
+    assert 'door' in links.kinds_of(role='prefab', extra=links.SCRIPT_KINDS['Debris'])

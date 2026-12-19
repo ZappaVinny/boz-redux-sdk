@@ -249,17 +249,14 @@ function Object:hide()
 end
 
 --- Switches the object's collision on or off: what bullets and other ray casts hit (walking is
---- the walkable area: set_blocks_walking). A trap keeps its kill volume: the game reads it
---- every frame while the trap runs. set_stops_bullets is the same by the editor's name.
---- Returns the object.
+--- the walkable area: set_blocks_walking). A trap's own entities keep theirs (its kill volume:
+--- the game reads it every frame while the trap runs); its <name>_collision copy still switches.
+--- set_stops_bullets is the same by the editor's name. Returns the object.
 function Object:set_collision(enabled)
     local target = enabled and "CIsCollisionObject::Enable" or "CIsCollisionObject::Disable"
     local root = self:entity_pointer()
     local trap = not enabled and find_component("CTrap", root) ~= nil
     local function switch(entity)
-        if trap and entity ~= root then
-            return
-        end
         for _, class_name in ipairs(COLLISION_CLASSES) do
             local shape = find_component(class_name, entity)
             if shape then
@@ -267,8 +264,11 @@ function Object:set_collision(enabled)
             end
         end
     end
-    each_entity(root, switch)
-    -- Meshes and props scripts change have their collision in an entity of its own.
+    if not trap then    -- its kill volume may be on any of its entities (Kino's electro: the root)
+        each_entity(root, switch)
+    end
+    -- Meshes and props scripts change have their collision in an entity of its own (a copy of
+    -- the level's the build makes, never a trap's kill volume).
     each_entity(objects.get(self.name .. "_collision"):entity_pointer(), switch)
     return self
 end
@@ -471,6 +471,8 @@ local function collision_hook(event, target)
     end})
 end
 
+local PROJECTILE_REACH = 100   -- centimetres from a Hit volume's middle
+
 local INSTALL = {
     enter = function() collision_hook("enter", "CIsCollisionObject::OnCollisionEnter") end,
     exit = function() collision_hook("exit", "CIsCollisionObject::OnCollisionExit") end,
@@ -483,12 +485,50 @@ local INSTALL = {
         end})
     end,
     hit = function()
+        -- Bullets reach a Hit volume (an easter egg skull) as CEasterEgg::OnEvent; explosions and
+        -- projectiles (Pack-a-Punched pistols, the Ray Gun) only hurt it (CHealth::Damage). Both
+        -- count, once per shot; the skull itself never dies.
+        local last = {}
+        local function hit(object)
+            local now = os.clock()
+            if last[object] and now - last[object] < 0.05 then
+                return
+            end
+            last[object] = now
+            fire("hit", object, who_is(map.player() or 0))
+        end
         hook.add(core.sym("CEasterEgg::OnEvent"), {before = function(call)
             local egg = call:arg(1)
             local object = egg ~= 0 and object_of(game.read("ptr", egg + COMPONENT_ENTITY))
             if object and handlers.hit and handlers.hit[object] then
-                fire("hit", object, who_is(map.player() or 0))
+                hit(object)
                 call:skip()
+            end
+        end})
+        hook.add(core.sym("CHealth::Damage"), {before = function(call)
+            local health = call:arg(1)
+            local object = health ~= 0 and object_of(game.read("ptr", health + COMPONENT_ENTITY))
+            if object and handlers.hit and handlers.hit[object] then
+                hit(object)
+                call:skip()
+            end
+        end})
+        -- A projectile that lands within PROJECTILE_REACH of a Hit volume's middle hits it.
+        hook.add(core.sym("Projectile_Impact"), {before = function(call)
+            local entities = require("boz.engine.entities")
+            local component = call:arg(1)
+            local entity = component ~= 0 and game.read("ptr", component + COMPONENT_ENTITY) or 0
+            local at = entity ~= 0 and entities.position(entity)
+            if not at then
+                return
+            end
+            for object in pairs(handlers.hit or {}) do
+                local root = object:entity_pointer()
+                local centre = root ~= 0 and entities.position(root)
+                if centre and (centre.x - at.x) ^ 2 + (centre.y - at.y) ^ 2 + (centre.z - at.z) ^ 2
+                        <= PROJECTILE_REACH ^ 2 then
+                    hit(object)
+                end
             end
         end})
     end,

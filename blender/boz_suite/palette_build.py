@@ -152,6 +152,27 @@ def main() -> None:
              "bought, it vanishes. Opens with other doors (Links)")
     icon(obj, ICON_COLOURS.get("Doors", (120, 120, 120)))
     count += 1
+    # A zombie jump: From and To markers; zombies path through it (a navmesh link).
+    obj = bpy.data.objects.new("Zombie jump", None)
+    obj.empty_display_type = "PLAIN_AXES"
+    obj["boz_asset_kind"] = "zombie_jump"
+    collection.objects.link(obj)
+    describe(obj, "Level markers/Zombie jumps", "Zombie jump: zombies jump down from From to To "
+             "(or climb up when To is higher), and plan their way through it. Put From on the "
+             "upper floor's edge and To on the floor below")
+    icon(obj, (230, 230, 230))
+    count += 1
+    # A dropdown of yours (boz.Dropdown): the game's ledge drop, Ledge and Landing boxes.
+    obj = bpy.data.objects.new("Dropdown", None)
+    obj.empty_display_type = "PLAIN_AXES"
+    obj["boz_asset_kind"] = "dropdown"
+    collection.objects.link(obj)
+    describe(obj, "Level markers/Dropdowns", "Dropdown: players walking off the floor in its "
+             "Ledge box fly down onto the floor in its Landing box, in any direction (the game's "
+             "own drop). Zombies jump down there too (its setting), and Opens zones wakes the "
+             "zones below")
+    icon(obj, (120, 200, 255))
+    count += 1
     # A teleporter of yours (boz.Teleporter): a Use volume; link its Destination and stop-over.
     obj = bpy.data.objects.new("Teleporter", None)
     obj.empty_display_type = "PLAIN_AXES"

@@ -328,6 +328,11 @@ function test.tap(x, y) end
 ---@param seconds? number
 ---@param hold? boolean
 function test.drag(x1, y1, x2, y2, seconds, hold) end
+--- Holds the move stick as the keys would (x right, y back, -1 to 1); no arguments lets go.
+--- Needs client 0.4.4 or newer.
+---@param x? number
+---@param y? number
+function test.move(x, y) end
 --- Saves the screen into the report as name.png.
 ---@param name string
 function test.screenshot(name) end

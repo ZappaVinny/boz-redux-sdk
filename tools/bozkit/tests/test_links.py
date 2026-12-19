@@ -266,20 +266,28 @@ if __name__ == '__main__':
 
 
 class BoxPoolTests(unittest.TestCase):
-    """weapons.limit_box_pools: the boxes roll the map's weapons."""
+    """weapons.limit_box_pools: every box rolls the map's one pool."""
+
+    def pools_after(self, pools, index, stock=(), pool=None):
+        from bozkit import group, weapons
+        boxes = []
+        for i, names_ in enumerate(pools):
+            spec = resources.EntitySpec([component('CMysteryBox', [names(
+                'CMysteryBox', 'm_Weapons', [iw_hash(n) for n in names_])])])
+            boxes.append(group.Resource(None, iw_hash(f'Box{i}'), resources.encode_entity_spec(spec)))
+        kind = group.ResourceType(resources.ENTITY_SPEC, 0, 0, boxes)
+        target = type('Statics', (), {'types': lambda self: [kind]})()
+        weapons.limit_box_pools({'statics': target}, index, 'colt45',
+                                {frozenset(iw_hash(n) for n in s) for s in stock}, pool)
+        out = []
+        for box in boxes:
+            spec = resources.decode_entity_spec(box.body)
+            out.append(toolkit.hash_list(spec_fields.prop(
+                spec_fields.component_blob(spec, 'CMysteryBox'), 'm_Weapons').raw))
+        return out
 
     def pool_after(self, pool, index, stock=()):
-        from bozkit import group, weapons
-        spec = resources.EntitySpec([component('CMysteryBox', [names('CMysteryBox', 'm_Weapons',
-                                                                     [iw_hash(n) for n in pool])])])
-        box = group.Resource(None, iw_hash('Box'), resources.encode_entity_spec(spec))
-        boxes = group.ResourceType(resources.ENTITY_SPEC, 0, 0, [box])
-        target = type('Statics', (), {'types': lambda self: [boxes]})()
-        weapons.limit_box_pools({'statics': target}, index, 'colt45',
-                                {frozenset(iw_hash(n) for n in s) for s in stock})
-        spec = resources.decode_entity_spec(box.body)
-        return toolkit.hash_list(spec_fields.prop(spec_fields.component_blob(spec, 'CMysteryBox'),
-                                                  'm_Weapons').raw)
+        return self.pools_after([pool], index, stock)[0]
 
     def test_stock_pool_becomes_the_map_list(self):
         self.assertEqual(self.pool_after(['raygun', 'AUG'], ['colt45', 'humangun', 'raygun'],
@@ -293,3 +301,44 @@ class BoxPoolTests(unittest.TestCase):
     def test_no_list_keeps_the_pool(self):
         self.assertEqual(self.pool_after(['raygun', 'AUG'], []),
                          [iw_hash('raygun'), iw_hash('AUG')])
+
+    def test_every_box_rolls_one_pool(self):
+        index = ['colt45', 'mp40', 'raygun', 'AUG', 'humangun']
+        # An older project: one box of its own, the others the game's -> all get the own one.
+        after = self.pools_after([['mp40', 'raygun'], ['raygun', 'AUG'], ['raygun', 'AUG']], index,
+                                 stock=[['raygun', 'AUG']])
+        self.assertEqual(after, [[iw_hash('mp40'), iw_hash('raygun')]] * 3)
+        # Two boxes of their own: merged.
+        after = self.pools_after([['mp40'], ['raygun', 'mp40']], index)
+        self.assertEqual(after, [[iw_hash('mp40'), iw_hash('raygun')]] * 2)
+
+    def test_map_pool_wins_and_keeps_to_the_list(self):
+        after = self.pools_after([['mp40'], ['raygun', 'AUG']], ['colt45', 'mp40', 'humangun'],
+                                 pool=['humangun', 'raygun'])
+        self.assertEqual(after, [[iw_hash('humangun')]] * 2)
+        # Nothing of the map's pool listed: every listed weapon but the start.
+        after = self.pools_after([['mp40']], ['colt45', 'mp40', 'humangun'], pool=['raygun'])
+        self.assertEqual(after, [[iw_hash('mp40'), iw_hash('humangun')]])
+
+    def test_box_pool_file(self):
+        import tempfile
+        from pathlib import Path
+        from bozkit import weapons
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp)
+            self.assertIsNone(weapons.load_box_pool(source))
+            weapons.save_index(source, ['colt45', 'mp40'])
+            weapons.save_box_pool(source, ['mp40', 'mp40'])
+            self.assertEqual(weapons.load_box_pool(source), ['mp40'])
+            self.assertEqual(weapons.load_index(source), ['colt45', 'mp40'])
+            weapons.save_box_pool(source, None)
+            self.assertIsNone(weapons.load_box_pool(source))
+
+
+class WeaponModelTests(unittest.TestCase):
+    def test_weapon_models_are_refused(self):
+        from bozkit import world
+        w = world.World(base='kino', models=[world.Model(
+            'Gun', game='ingame/weapons/weapons_callofthedead.group.bin#0xf8b1223d', collision='none',
+            shape='box')])
+        self.assertTrue(any('weapon models cannot be placed' in p for p in world.validate(w)))
