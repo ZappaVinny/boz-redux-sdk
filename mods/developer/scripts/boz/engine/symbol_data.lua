@@ -125,6 +125,7 @@ return {
         ["CIngameStateSensitivity::Enter"] = 0x1a44c5,
         ["CInitialRigidBodyState::FromEntity"] = 0x1a6761,
         ["CInputManager::HandleEvent"] = 0x1a7149,
+        ["CInputManager::NotifySwapWeapons"] = 0x1a6d7d,
         ["CInputManager::OnInputAction"] = 0x1a6d9d,
         ["CInputManager::SendAnalogStick"] = 0x1a7101,
         ["CInputManager::Update"] = 0x1a73fd,

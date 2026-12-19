@@ -249,7 +249,7 @@ function weapons.swap()
 end
 
 local always_switch, switch_hooked = {}, false
-local SWITCH_ACTION = 16   -- CInputManager::OnInputAction action id of the switch key
+local SWAP_REQUEST = 0x42   -- CInputManager: the swap waiting for the gun's animation
 
 --- Weapons the switch key always swaps away from (the Weapons tab's "Can always switch":
 --- entries {name, always_switch}); also weapons.set_always_switch(name, on) during a match.
@@ -267,12 +267,12 @@ function weapons.set_always_switch(name, on)
         switch_hooked = true
         -- The game only switches once the gun's animation says so (its "CanSwapWeapons" event):
         -- the Wunderwaffe's never does, as the original's power-up weapon.
-        hook.add(core.sym("CInputManager::OnInputAction"), {before = function(call)
-            if call:arg(2) ~= SWITCH_ACTION then
-                return
-            end
+        -- Every swap request (the switch key, a double tap or hold of the touch weapon button)
+        -- goes through NotifySwapWeapons.
+        hook.add(core.sym("CInputManager::NotifySwapWeapons"), {before = function(call)
             local gun = weapons.current()
             if gun and always_switch[gun.hash] and weapons.swap() then
+                game.write("u8", call:arg(1) + SWAP_REQUEST, 0)   -- done: nothing left waiting
                 call:skip()
             end
         end})
