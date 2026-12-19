@@ -29,6 +29,7 @@ or let the client's override layer pick up the edited file from a mod's assets f
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import struct
 import sys
@@ -225,7 +226,8 @@ def cmd_import_map(args) -> int:
     from . import library, map_import
     try:
         if args.list:
-            found = map_import.find_levels(map_import.open_source(args.source))
+            with contextlib.closing(map_import.open_source(args.source)) as reader:
+                found = map_import.find_levels(reader)
             if not found:
                 print(f'error: no levels found in {args.source}', file=sys.stderr)
                 return 1

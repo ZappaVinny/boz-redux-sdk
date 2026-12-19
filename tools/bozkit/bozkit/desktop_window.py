@@ -2,6 +2,7 @@
 settings. bozkit.desktop starts it."""
 from __future__ import annotations
 
+import contextlib
 import html
 import importlib.metadata
 import time
@@ -329,7 +330,8 @@ class NewProjectDialog(QDialog):
             return
         from . import map_import
         try:
-            levels = list(map_import.find_levels(map_import.open_source(chosen)))
+            with contextlib.closing(map_import.open_source(chosen)) as reader:
+                levels = list(map_import.find_levels(reader))
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, 'Import a map pack', str(exc))
             return

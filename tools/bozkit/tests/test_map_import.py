@@ -1,3 +1,4 @@
+import contextlib
 import tempfile
 import unittest
 import zipfile
@@ -19,11 +20,11 @@ class SourceTests(unittest.TestCase):
             with zipfile.ZipFile(archive, 'w') as out:
                 out.writestr('assets/other_statics.group.bin', b'x')
                 out.writestr('assets/arms_other_statics.group.bin', b'x')
-            reader = map_import.open_source(archive)
-            self.assertEqual(map_import.find_levels(reader), {'other': 'assets'})
-            self.assertEqual(reader.read('assets/other_statics.group.bin'), b'x')
-            with self.assertRaises(KeyError):
-                reader.read('missing')
+            with contextlib.closing(map_import.open_source(archive)) as reader:
+                self.assertEqual(map_import.find_levels(reader), {'other': 'assets'})
+                self.assertEqual(reader.read('assets/other_statics.group.bin'), b'x')
+                with self.assertRaises(KeyError):
+                    reader.read('missing')
 
     def test_not_a_pack(self):
         with tempfile.TemporaryDirectory() as temp:

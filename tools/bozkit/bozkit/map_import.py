@@ -20,6 +20,7 @@ not carried over: the report lists what needs a look. The navmesh is generated a
 from __future__ import annotations
 
 import atexit
+import contextlib
 import math
 import os
 import re
@@ -60,6 +61,9 @@ class _Folder:
         except FileNotFoundError:
             raise KeyError(path) from None
 
+    def close(self) -> None:
+        pass
+
 
 class _Zip:
     def __init__(self, path: Path) -> None:
@@ -73,6 +77,9 @@ class _Zip:
             return self.zip.read(path)
         except KeyError:
             raise KeyError(path) from None
+
+    def close(self) -> None:
+        self.zip.close()
 
 
 class _Layered:
@@ -95,9 +102,14 @@ class _Layered:
                 continue
         raise KeyError(path)
 
+    def close(self) -> None:
+        for reader in self.readers:
+            reader.close()
+
 
 def open_source(path: str | Path):
-    """A reader (``names()``, ``read(path)``) over a pack, an archive or a folder."""
+    """A reader (``names()``, ``read(path)``, ``close()``) over a pack, an archive or a folder.
+    Close it when done: on Windows an open archive can't be moved or deleted."""
     path = Path(path)
     if path.is_dir():
         return _Folder(path)
@@ -970,7 +982,13 @@ def create_project(source: str | Path, folder: str | Path, mod_id: str, name: st
                    level: str = '', game=None, version: str = '0.1.0',
                    description: str = '') -> tuple[project_module.Project, Report]:
     """A new map project at *folder* holding *level* of *source* (the only level when empty)."""
-    reader = open_source(source)
+    with contextlib.closing(open_source(source)) as reader:
+        return _create_project(reader, source, folder, mod_id, name, author, level, game, version,
+                               description)
+
+
+def _create_project(reader, source, folder, mod_id, name, author, level, game, version,
+                    description) -> tuple[project_module.Project, Report]:
     found = find_levels(reader)
     if not level:
         if len(found) != 1:
